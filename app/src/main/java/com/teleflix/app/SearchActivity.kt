@@ -69,7 +69,7 @@ class SearchActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        DownloadManager.init(this)
+        DownloadManager.init(applicationContext)
         buildLayout()
 
         val initialQuery = intent.getStringExtra("query") ?: ""
@@ -348,6 +348,7 @@ class SearchActivity : AppCompatActivity() {
         val isLandscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
         (searchRecyclerView.layoutManager as? GridLayoutManager)?.spanCount = if (isLandscape) 12 else 6
         searchRecyclerView.recycledViewPool.clear()
+        searchAdapter?.clearSharedViewPool()
         applySearchOrientationPadding(isLandscape)
         searchAdapter?.notifyDataSetChanged()
     }
@@ -404,12 +405,13 @@ class SearchActivity : AppCompatActivity() {
             return
         }
 
+        searchDebounceJob?.cancel()
         lastQuery = query
         loadingBar.visibility = View.VISIBLE
         statusText.text = "Searching Cinemeta & Telegram channels for \"$query\"..."
         statusText.visibility = View.VISIBLE
 
-        lifecycleScope.launch(Dispatchers.IO) {
+        searchDebounceJob = lifecycleScope.launch(Dispatchers.IO) {
             val encoded = URLEncoder.encode(query, "UTF-8")
 
             val moviesDef = async { fetchCinemetaResults("movie", encoded) }
@@ -500,6 +502,7 @@ class SearchActivity : AppCompatActivity() {
             }
 
             withContext(Dispatchers.Main) {
+                if (lastQuery != query || isFinishing || isDestroyed) return@withContext
                 loadingBar.visibility = View.GONE
                 allMovies = movies
                 allSeries = series
@@ -626,6 +629,7 @@ class SearchActivity : AppCompatActivity() {
                             val matchGroup = groupedItems.filterIsInstance<DisplayItem.Group>()
                                 .find { it.group.baseName.equals(baseName, ignoreCase = true) }
                             withContext(Dispatchers.Main) {
+                                if (isFinishing || isDestroyed) return@withContext
                                 val matchParts = matchGroup?.group?.parts
                                 val hasZipInGroup = matchParts != null && matchParts.any { TelegramRepository.isZipArchiveFilename(it.fileName) || it.fileName.endsWith(".zip", ignoreCase = true) }
                                 if (matchParts != null && matchParts.size > 1 && !hasZipInGroup) {

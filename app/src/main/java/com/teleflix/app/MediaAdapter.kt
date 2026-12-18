@@ -34,6 +34,10 @@ class MediaAdapter(
 
     private val sharedViewPool = RecyclerView.RecycledViewPool()
 
+    fun clearSharedViewPool() {
+        sharedViewPool.clear()
+    }
+
     override fun getItemViewType(position: Int): Int {
         val item = items[position]
         return when (item.type) {
@@ -690,9 +694,9 @@ class MediaAdapter(
         if (holder.yearText != null) {
             when (item.type) {
                 "hero_billboard" -> {
-                    val y = if (item.year.isNotBlank()) item.year else "2024"
-                    val r = if (item.rating.isNotBlank() && item.rating != "—") "⭐ ${item.rating}" else "⭐ 8.8"
-                    holder.yearText.text = "$y  •  $r  •  4K Ultra HD  •  5.1 Surround"
+                    val y = item.year.trim()
+                    val r = if (item.rating.isNotBlank() && item.rating != "—") "⭐ ${item.rating}" else ""
+                    holder.yearText.text = listOf(y, r).filter { it.isNotBlank() }.joinToString("  •  ")
                     holder.yearText.setTextColor(Color.parseColor("#E5E7EB"))
                 }
                 "telegram_media" -> {
@@ -972,13 +976,13 @@ class HorizontalMediaCardAdapter(
 
         holder.titleText.text = item.title
 
-        // Badge: Top 10 or Rating
+        // Badge: Top 10 or Rating (always reset starBtn visibility on recycled views)
+        holder.starBtn.visibility = if (item.type == "telegram_media") View.GONE else View.VISIBLE
         if (isTop10) {
             holder.badgeText.text = "TOP ${position + 1}"
             holder.badgeText.background = UITheme.createBadgeDrawable(context, UITheme.PRIMARY, 4)
             holder.badgeText.visibility = View.VISIBLE
         } else if (item.type == "telegram_media") {
-            holder.starBtn.visibility = View.GONE
             val badgeLabel = item.rating.ifBlank { item.year }
             if (badgeLabel.isNotBlank()) {
                 holder.badgeText.text = badgeLabel
@@ -1014,10 +1018,15 @@ class HorizontalMediaCardAdapter(
             onBookmarkToggle?.invoke(item, nowBookmarked)
         }
 
-        // Watch History Progress
+        // Watch History Progress (matches keys written by MainActivity: id_<id>, <id>, and fallback pos_<id>)
         val prefs = context.getSharedPreferences("teleflix_resume_points", android.content.Context.MODE_PRIVATE)
-        val pos = prefs.getLong("pos_${item.id}", 0L)
-        val dur = prefs.getLong("dur_${item.id}", 0L)
+        val pos = prefs.getLong("id_${item.id}", 0L)
+            .takeIf { it > 0L }
+            ?: prefs.getLong(item.id, 0L).takeIf { it > 0L }
+            ?: prefs.getLong("pos_${item.id}", 0L)
+        val dur = prefs.getLong("dur_id_${item.id}", 0L)
+            .takeIf { it > 0L }
+            ?: prefs.getLong("dur_${item.id}", 0L)
         if (pos > 0 && dur > 0 && holder.progressBar != null) {
             val percent = (pos.toFloat() / dur.toFloat()).coerceIn(0.05f, 1f)
             val cardWidthPx = holder.layout.layoutParams?.width?.takeIf { it > 0 } ?: dp(116)

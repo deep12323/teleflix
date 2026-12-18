@@ -15,17 +15,17 @@ object TelegramSearchMatcher {
 
     // English/Hebrew + Spanish T01C01 patterns
     private val EPISODE_PATTERN = Pattern.compile(
-        """[Ss][e]?(?:ason)?${SEP}(\d{1,2})${SEP_MID}[Ee][p]?(?:isode)?${SEP}(\d{1,4})""" +
-        """|(?<!\d)(\d{1,2})[xX](\d{1,4})(?!\d)""" +
+        """(?<![a-zA-Z0-9])[Ss][e]?(?:ason)?${SEP}(\d{1,2})${SEP_MID}[Ee][p]?(?:isode)?${SEP}(\d{1,4})(?!\d)""" +
+        """|(?<!\d)(?!16[xX]9\b|4[xX]3\b|9[xX]16\b|21[xX]9\b)(\d{1,2})[xX](\d{1,4})(?!\d)""" +
         """|ע(?:ונה)?${SEP}(\d{1,2})${SEP_MID}פ(?:רק)?${SEP}(\d{1,4})""" +
-        """|[Tt](?:emporada)?${SEP}(\d{1,2})${SEP_MID}[Cc](?:apitulo|apítulo)?${SEP}(\d{1,4})""",
+        """|(?<![a-zA-Z0-9])[Tt](?:emporada)?${SEP}(\d{1,2})${SEP_MID}[Cc](?:apitulo|apítulo)?${SEP}(\d{1,4})(?!\d)""",
         Pattern.CASE_INSENSITIVE
     )
 
     private val EPISODE_ONLY_PATTERN = Pattern.compile(
         """פ(?:רק)?${SEP}(\d{1,4})""" +
-        """|[Ee][p]?(?:isode)?${SEP}(\d{1,4})""" +
-        """|[Cc]ap(?:itulo|ítulo)?${SEP}(\d{1,4})""",
+        """|(?<![a-zA-Z0-9])(?:[Ee][p](?:isode)?${SEP}|[Ee](?=\d))(\d{1,4})(?!\d)""" +
+        """|(?<![a-zA-Z0-9])[Cc]ap(?:itulo|ítulo)?${SEP}(\d{1,4})(?!\d)""",
         Pattern.CASE_INSENSITIVE
     )
 
@@ -33,15 +33,23 @@ object TelegramSearchMatcher {
     private val NOISE = Pattern.compile("""[._\-\[\]()'",!?:]""")
     private val MULTI_SPACE = Pattern.compile("""\s+""")
     private val SIZE_SUFFIX = Pattern.compile("""\.(mkv|mp4|avi|mov|wmv|m4v|ts|m2ts)$""", Pattern.CASE_INSENSITIVE)
+    private val RELEASE_EXT_REGEX = Regex("""\.[a-z0-9]{2,5}$""")
+    private val RELEASE_NOISE_REGEX = Regex("""\[.*?\]|\(.*?\)|@\S+[\s:\-_|]*|\{.*?\}""")
+    private val NON_ALNUM_REGEX = Regex("""[^a-z0-9]""")
+    private val AND_WORD_REGEX = Regex("""\band\b""", RegexOption.IGNORE_CASE)
+    private val MULTI_SPACE_REGEX = Regex("""\s+""")
 
-    fun isHebrew(s: String): Boolean {
-        return s.any { it.code in 0x0590..0x05FF }
-    }
+    private val QUALITY_SCR_REGEX = Regex("""\b(dvdscr|screener|scr)\b""")
+    private val QUALITY_CAM_REGEX = Regex("""\b(cam|camrip|hdcam|hdts|telesync)\b""")
+    private val QUALITY_4K_REGEX = Regex("""\b(2160p?|216o|4k|uhd|ultrahd)\b""")
+    private val QUALITY_1080_REGEX = Regex("""\b(1080[pi]?|1o8o|108o|1o80|fhd)\b""")
+    private val QUALITY_720_REGEX = Regex("""\b(720p?|72o)\b""")
+    private val QUALITY_480_REGEX = Regex("""\b(480p?|48o)\b""")
+    private val QUALITY_360_REGEX = Regex("""\b(360p?|36o)\b""")
 
-    fun cleanTitle(title: String): String {
-        val stripped = title.replace(":", "").replace("  ", " ").trim()
-        val normalized = Normalizer.normalize(stripped, Normalizer.Form.NFKD)
-        val sb = StringBuilder()
+    private fun stripDiacritics(input: String): String {
+        val normalized = Normalizer.normalize(input, Normalizer.Form.NFKD)
+        val sb = StringBuilder(normalized.length)
         for (c in normalized) {
             if (Character.getType(c) != Character.NON_SPACING_MARK.toInt()) {
                 sb.append(c)
@@ -50,11 +58,17 @@ object TelegramSearchMatcher {
         return sb.toString()
     }
 
+    fun cleanTitle(title: String): String {
+        val stripped = MULTI_SPACE.matcher(title.replace(":", "")).replaceAll(" ").trim()
+        return stripDiacritics(stripped)
+    }
+
     fun normalize(text: String): String {
         var t = SIZE_SUFFIX.matcher(text).replaceAll("")
+        t = stripDiacritics(t)
         t = NOISE.matcher(t).replaceAll(" ")
         t = MULTI_SPACE.matcher(t).replaceAll(" ")
-        return t.trim().lowercase()
+        return t.trim().lowercase(java.util.Locale.US)
     }
 
     fun extractSeasonEpisode(text: String): Pair<Int, Int>? {
@@ -127,9 +141,18 @@ object TelegramSearchMatcher {
         val normalizedLocalized = localizedTitle?.let { normalize(it) }
         val normalizedEnglish = englishTitle?.let { normalize(it) }
 
-        val engMatch = !normalizedEnglish.isNullOrBlank() && normalizedCombined.contains(normalizedEnglish)
-        val locMatch = !normalizedLocalized.isNullOrBlank() && normalizedCombined.contains(normalizedLocalized)
-        var appMatch = normalizedTitle.isNotBlank() && normalizedCombined.contains(normalizedTitle)
+        fun matchesTitle(haystack: String, needle: String?): Boolean {
+            if (needle.isNullOrBlank()) return false
+            return if (needle.length <= 3) {
+                Regex("""\b${Regex.escape(needle)}\b""").containsMatchIn(haystack)
+            } else {
+                haystack.contains(needle)
+            }
+        }
+
+        val engMatch = matchesTitle(normalizedCombined, normalizedEnglish)
+        val locMatch = matchesTitle(normalizedCombined, normalizedLocalized)
+        var appMatch = matchesTitle(normalizedCombined, normalizedTitle)
 
         if (!appMatch) {
             val titleWords = normalizedTitle.split(" ").filter { it.isNotBlank() }
@@ -198,9 +221,9 @@ object TelegramSearchMatcher {
      */
     fun normalizeReleaseName(name: String): String {
         if (name.isBlank()) return ""
-        var s = name.lowercase().replace(Regex("""\.[a-z0-9]{2,5}$"""), "")
-        s = s.replace(Regex("""\[.*?\]|\(.*?\)|@\S+[\s:\-_|]*|\{.*?\}"""), " ")
-        s = s.replace(Regex("""[^a-z0-9]"""), "")
+        var s = name.lowercase(java.util.Locale.US).replace(RELEASE_EXT_REGEX, "")
+        s = s.replace(RELEASE_NOISE_REGEX, " ")
+        s = s.replace(NON_ALNUM_REGEX, "")
         return s.trim()
     }
 
@@ -224,9 +247,9 @@ object TelegramSearchMatcher {
 
         if (primary.contains("&")) {
             queries.add(primary.replace("&", "and"))
-            queries.add(primary.replace("&", " ").replace(Regex("""\s+"""), " ").trim())
-        } else if (Regex("""\band\b""", RegexOption.IGNORE_CASE).containsMatchIn(primary)) {
-            queries.add(primary.replace(Regex("""\band\b""", RegexOption.IGNORE_CASE), "&"))
+            queries.add(primary.replace("&", " ").replace(MULTI_SPACE_REGEX, " ").trim())
+        } else if (AND_WORD_REGEX.containsMatchIn(primary)) {
+            queries.add(primary.replace(AND_WORD_REGEX, "&"))
         }
 
         if (localized != null && !localized.equals(primary, ignoreCase = true)) {
@@ -236,7 +259,7 @@ object TelegramSearchMatcher {
             queries.add(localized)
             if (localized.contains("&")) {
                 queries.add(localized.replace("&", "and"))
-                queries.add(localized.replace("&", " ").replace(Regex("""\s+"""), " ").trim())
+                queries.add(localized.replace("&", " ").replace(MULTI_SPACE_REGEX, " ").trim())
             }
         }
 
@@ -261,8 +284,8 @@ object TelegramSearchMatcher {
 
         val s = season.toString()
         val e = episode.toString()
-        val s2 = String.format("%02d", season)
-        val e2 = String.format("%02d", episode)
+        val s2 = String.format(java.util.Locale.US, "%02d", season)
+        val e2 = String.format(java.util.Locale.US, "%02d", episode)
 
         val queries = mutableListOf<String>()
 
@@ -306,14 +329,14 @@ object TelegramSearchMatcher {
      * Parses video quality from raw string.
      */
     fun parseQuality(raw: String): String {
-        val t = raw.lowercase().replace(' ', '.')
-        if (listOf("dvdscr", "screener", ".scr.").any { t.contains(it) }) return "SCR"
-        if (listOf(".cam.", "camrip", "hdcam", "hdts", "telesync").any { t.contains(it) }) return "CAM"
-        if (listOf("2160", "216o", ".4k.", ".uhd.", "ultrahd").any { t.contains(it) }) return "4K"
-        if (listOf("1080", "1o8o", "108o", "1o80", ".fhd.").any { t.contains(it) }) return "1080p"
-        if (listOf("720", "72o").any { t.contains(it) }) return "720p"
-        if (listOf("480", "48o").any { t.contains(it) }) return "480p"
-        if (listOf("360", "36o").any { t.contains(it) }) return "360p"
+        val t = normalize(raw)
+        if (QUALITY_SCR_REGEX.containsMatchIn(t)) return "SCR"
+        if (QUALITY_CAM_REGEX.containsMatchIn(t)) return "CAM"
+        if (QUALITY_4K_REGEX.containsMatchIn(t)) return "4K"
+        if (QUALITY_1080_REGEX.containsMatchIn(t)) return "1080p"
+        if (QUALITY_720_REGEX.containsMatchIn(t)) return "720p"
+        if (QUALITY_480_REGEX.containsMatchIn(t)) return "480p"
+        if (QUALITY_360_REGEX.containsMatchIn(t)) return "360p"
         return "Unknown"
     }
 

@@ -232,6 +232,7 @@ class SettingsActivity : AppCompatActivity() {
             hint = "App api_hash (32-character hex)"
             setHintTextColor(Color.parseColor("#6B7280"))
             setTextColor(Color.WHITE)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
             setText(TdlibManager.getApiHash(this@SettingsActivity))
             setPadding(16, 12, 16, 12)
         }
@@ -730,10 +731,11 @@ class SettingsActivity : AppCompatActivity() {
                 if (isChecked) {
                     if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                         requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 101)
+                        Toast.makeText(this@SettingsActivity, "Grant notification permission to run in background", Toast.LENGTH_SHORT).show()
                     } else {
                         TelegramService.start(this@SettingsActivity)
+                        Toast.makeText(this@SettingsActivity, "Background service enabled", Toast.LENGTH_SHORT).show()
                     }
-                    Toast.makeText(this@SettingsActivity, "Background service enabled", Toast.LENGTH_SHORT).show()
                 } else {
                     TelegramService.stop(this@SettingsActivity)
                     Toast.makeText(this@SettingsActivity, "Background service disabled", Toast.LENGTH_SHORT).show()
@@ -902,15 +904,26 @@ class SettingsActivity : AppCompatActivity() {
             background = UITheme.createBadgeDrawable(this@SettingsActivity, "#DC2626", 10)
             setTextColor(Color.WHITE)
             setOnClickListener {
-                TelegramRepository.clearCache(this@SettingsActivity, clearPosters = true)
+                val appCtx = applicationContext
+                cacheSub.text = "Clearing cache..."
                 CoroutineScope(Dispatchers.IO).launch {
-                    try { com.bumptech.glide.Glide.get(this@SettingsActivity).clearDiskCache() } catch (_: Exception) {}
+                    try { TelegramRepository.clearCache(appCtx, clearPosters = true) } catch (_: Exception) {}
+                    try { com.bumptech.glide.Glide.get(appCtx).clearDiskCache() } catch (_: Exception) {}
+                    val after = try { TelegramRepository.getStorageBreakdown(appCtx) } catch (_: Exception) { null }
                     withContext(Dispatchers.Main) {
-                        try { com.bumptech.glide.Glide.get(this@SettingsActivity).clearMemory() } catch (_: Exception) {}
+                        try { com.bumptech.glide.Glide.get(appCtx).clearMemory() } catch (_: Exception) {}
+                        if (!isFinishing && !isDestroyed) {
+                            cacheSub.text = if (after != null) {
+                                val cMb = after.cacheBytes / (1024.0 * 1024.0)
+                                val dMb = after.tdlibDbBytes / (1024.0 * 1024.0)
+                                String.format(java.util.Locale.US, "Cache: %.1f MB  •  TDLib Data: %.1f MB", cMb, dMb)
+                            } else {
+                                "Cache cleared"
+                            }
+                            Toast.makeText(this@SettingsActivity, "Poster & thumbnail cache cleared!", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
-                cacheSub.text = "Cache: 0.0 MB (Cleared)"
-                Toast.makeText(this@SettingsActivity, "All poster & thumbnail cache cleared!", Toast.LENGTH_SHORT).show()
             }
         }
         cacheRow.addView(clearCacheBtn)
@@ -1126,18 +1139,24 @@ class SettingsActivity : AppCompatActivity() {
 
         setContentView(scrollView)
 
+        val appCtxForCache = applicationContext
         CoroutineScope(Dispatchers.IO).launch {
-            val sizeBytes = try { TelegramRepository.getCacheSize(this@SettingsActivity) } catch (_: Exception) { 0L }
-            val sizeMb = sizeBytes / (1024.0 * 1024.0)
+            val breakdown = try { TelegramRepository.getStorageBreakdown(appCtxForCache) } catch (_: Exception) { null }
             withContext(Dispatchers.Main) {
-                try { cacheSub.text = String.format("Cache: %.1f MB", sizeMb) } catch (_: Exception) {}
+                if (!isFinishing && !isDestroyed && breakdown != null) {
+                    val cacheMb = breakdown.cacheBytes / (1024.0 * 1024.0)
+                    val dbMb = breakdown.tdlibDbBytes / (1024.0 * 1024.0)
+                    try {
+                        cacheSub.text = String.format(java.util.Locale.US, "Cache: %.1f MB  •  TDLib Data: %.1f MB", cacheMb, dbMb)
+                    } catch (_: Exception) {}
+                }
             }
         }
     }
 
     override fun onStart() {
         super.onStart()
-        TelegramClient.initialize(this)
+        TelegramClient.initialize(applicationContext)
         observeAuthState()
     }
 
@@ -1258,7 +1277,7 @@ class SettingsActivity : AppCompatActivity() {
             .setPositiveButton("Send Code") { _, _ ->
                 val phone = phoneInput.text.toString().trim()
                 if (phone.isNotBlank()) {
-                    Toast.makeText(this, "Requesting Telegram OTP for $phone...", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Requesting Telegram OTP...", Toast.LENGTH_SHORT).show()
                     TelegramClient.submitPhone(phone)
                 } else {
                     Toast.makeText(this, "Please enter a valid phone number", Toast.LENGTH_SHORT).show()

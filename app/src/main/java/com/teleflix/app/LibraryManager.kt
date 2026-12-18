@@ -1,41 +1,62 @@
 package com.teleflix.app
 
 import android.content.Context
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 
 object LibraryManager {
+    private const val TAG = "LibraryManager"
     private const val PREF_NAME = "teleflix_library"
     private const val KEY_ITEMS = "bookmarked_items"
 
-    fun isBookmarked(context: Context, id: String): Boolean {
-        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        val jsonStr = prefs.getString(KEY_ITEMS, "[]") ?: "[]"
-        try {
-            val array = JSONArray(jsonStr)
-            for (i in 0 until array.length()) {
-                val obj = array.getJSONObject(i)
-                if (obj.optString("id") == id) return true
+    @Volatile
+    private var cachedBookmarkedIds: Set<String>? = null
+
+    private fun ensureCache(context: Context): Set<String> {
+        cachedBookmarkedIds?.let { return it }
+        synchronized(this) {
+            cachedBookmarkedIds?.let { return it }
+            val ids = mutableSetOf<String>()
+            val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            val jsonStr = prefs.getString(KEY_ITEMS, "[]") ?: "[]"
+            try {
+                val array = JSONArray(jsonStr)
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val id = obj.optString("id")
+                    if (id.isNotBlank()) ids.add(id)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Error loading bookmark cache: ${e.message}")
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
+            cachedBookmarkedIds = ids
+            return ids
         }
-        return false
     }
 
+    fun isBookmarked(context: Context, id: String): Boolean {
+        if (id.isBlank()) return false
+        return ensureCache(context).contains(id)
+    }
+
+    @Synchronized
     fun toggleBookmark(context: Context, item: MediaItem): Boolean {
-        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         val jsonStr = prefs.getString(KEY_ITEMS, "[]") ?: "[]"
         val array = try { JSONArray(jsonStr) } catch (e: Exception) { JSONArray() }
         val newArray = JSONArray()
+        val newIds = mutableSetOf<String>()
         var found = false
 
         for (i in 0 until array.length()) {
-            val obj = array.getJSONObject(i)
-            if (obj.optString("id") == item.id) {
+            val obj = array.optJSONObject(i) ?: continue
+            val objId = obj.optString("id")
+            if (objId == item.id) {
                 found = true
             } else {
                 newArray.put(obj)
+                if (objId.isNotBlank()) newIds.add(objId)
             }
         }
 
@@ -50,25 +71,32 @@ object LibraryManager {
                 put("type", item.type)
                 put("streamUrl", item.streamUrl)
                 put("originalFileName", item.originalFileName)
+                put("fileSize", item.fileSize)
             }
             newArray.put(itemObj)
+            if (item.id.isNotBlank()) newIds.add(item.id)
         }
 
+        cachedBookmarkedIds = newIds
         prefs.edit().putString(KEY_ITEMS, newArray.toString()).apply()
         return !found
     }
 
+    @Synchronized
     fun getBookmarkedItems(context: Context): List<MediaItem> {
-        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         val jsonStr = prefs.getString(KEY_ITEMS, "[]") ?: "[]"
         val list = mutableListOf<MediaItem>()
+        val ids = mutableSetOf<String>()
         try {
             val array = JSONArray(jsonStr)
             for (i in (array.length() - 1) downTo 0) {
-                val obj = array.getJSONObject(i)
+                val obj = array.optJSONObject(i) ?: continue
+                val id = obj.optString("id")
+                if (id.isNotBlank()) ids.add(id)
                 list.add(
                     MediaItem(
-                        id = obj.optString("id"),
+                        id = id,
                         title = obj.optString("title"),
                         posterUrl = obj.optString("posterUrl"),
                         year = obj.optString("year"),
@@ -76,17 +104,21 @@ object LibraryManager {
                         overview = obj.optString("overview"),
                         type = obj.optString("type", "movie"),
                         streamUrl = obj.optString("streamUrl", ""),
-                        originalFileName = obj.optString("originalFileName", "")
+                        originalFileName = obj.optString("originalFileName", ""),
+                        fileSize = obj.optLong("fileSize", 0L)
                     )
                 )
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e(TAG, "Error reading bookmarked items: ${e.message}")
         }
+        cachedBookmarkedIds = ids
         return list
     }
 
+    @Synchronized
     fun clearLibrary(context: Context) {
-        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().clear().apply()
+        cachedBookmarkedIds = emptySet()
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().clear().apply()
     }
 }

@@ -388,9 +388,10 @@ class MediaDetailsActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             visibility = View.GONE
             setOnClickListener {
-                if (currentTrailerId.isNotBlank()) {
+                if (currentTrailerId.isNotBlank() && Regex("""^[a-zA-Z0-9_-]+$""").matches(currentTrailerId)) {
                     try {
-                        val ytIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$currentTrailerId"))
+                        val safeId = java.net.URLEncoder.encode(currentTrailerId, "UTF-8")
+                        val ytIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$safeId"))
                         startActivity(ytIntent)
                     } catch (_: Exception) {
                         Toast.makeText(this@MediaDetailsActivity, "Could not open trailer", Toast.LENGTH_SHORT).show()
@@ -643,22 +644,24 @@ class MediaDetailsActivity : AppCompatActivity() {
         if (rating.isNotBlank() && rating != "—") addBadge("⭐ $rating", isWarning = true)
         addBadge(typeTag, isAccent = true)
         if (runtime.isNotBlank()) addBadge(runtime)
-        addBadge("4K Ultra HD")
     }
 
     private fun fetchFullMetadataFromCinemeta() {
         if (itemId.isBlank()) return
 
         lifecycleScope.launch(Dispatchers.IO) {
+            var connection: HttpURLConnection? = null
             try {
                 val cat = if (isSeries) "series" else "movie"
-                val url = URL("https://v3-cinemeta.strem.io/meta/$cat/$itemId.json")
-                val connection = url.openConnection() as HttpURLConnection
+                val encodedId = java.net.URLEncoder.encode(itemId, "UTF-8")
+                val url = URL("https://v3-cinemeta.strem.io/meta/$cat/$encodedId.json")
+                connection = url.openConnection() as HttpURLConnection
                 connection.requestMethod = "GET"
                 connection.setRequestProperty("User-Agent", "Mozilla/5.0")
                 connection.connectTimeout = 8000
                 connection.readTimeout = 8000
-                val text = connection.inputStream.bufferedReader().readText()
+                if (connection.responseCode !in 200..299) return@launch
+                val text = connection.inputStream.bufferedReader().use { it.readText() }
                 val json = JSONObject(text)
                 val meta = json.optJSONObject("meta") ?: return@launch
 
@@ -708,6 +711,7 @@ class MediaDetailsActivity : AppCompatActivity() {
                 }
 
                 withContext(Dispatchers.Main) {
+                    if (isFinishing || isDestroyed) return@withContext
                     if (bgUrl.isNotBlank()) {
                         Glide.with(this@MediaDetailsActivity)
                             .load(bgUrl)
@@ -751,13 +755,16 @@ class MediaDetailsActivity : AppCompatActivity() {
                     if (seasons.isNotEmpty()) {
                         seasonMap.clear()
                         seasonMap.putAll(seasons)
-                        renderSeasonChips()
                         val firstAvailableSeason = seasons.keys.filter { it > 0 }.minOrNull() ?: seasons.keys.firstOrNull() ?: 1
+                        currentSeason = firstAvailableSeason
+                        renderSeasonChips()
                         displayEpisodesForSeason(firstAvailableSeason)
                     }
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
+            } finally {
+                connection?.disconnect()
             }
         }
     }
@@ -1484,7 +1491,11 @@ class MediaDetailsActivity : AppCompatActivity() {
                 }
             }
         }
-        val fileId = st.url.substringAfter("/file/").substringBefore("/").substringBefore("?").toIntOrNull() ?: 0
+        val fileId = PlayerHelper.extractFileIdFromUrl(st.url) ?: 0
+        if (fileId == 0) {
+            Toast.makeText(this, "Could not resolve downloadable file for '${st.fileName.ifBlank { fallbackTitle }}'", Toast.LENGTH_SHORT).show()
+            return
+        }
         DownloadManager.startDownload(
             this,
             st.fileName.ifBlank { fallbackTitle },
@@ -1493,7 +1504,7 @@ class MediaDetailsActivity : AppCompatActivity() {
             st.chatId,
             0L,
             fallbackPoster,
-            0L
+            st.sizeBytes
         )
         Toast.makeText(this, "Download initiated 📥", Toast.LENGTH_SHORT).show()
     }
@@ -1519,6 +1530,7 @@ class MediaDetailsActivity : AppCompatActivity() {
             }
 
             withContext(Dispatchers.Main) {
+                if (isFinishing || isDestroyed) return@withContext
                 if (streams.isNotEmpty()) {
                     resolvedStreams = streams
                     renderStreamsList(streams)
@@ -1557,6 +1569,7 @@ class MediaDetailsActivity : AppCompatActivity() {
             }
 
             withContext(Dispatchers.Main) {
+                if (isFinishing || isDestroyed) return@withContext
                 if (streams.isNotEmpty()) {
                     renderStreamsList(streams)
                     val best = streams.first()

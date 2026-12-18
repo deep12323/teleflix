@@ -33,19 +33,29 @@ object DownloadManager {
     val downloadsFlow: StateFlow<List<DownloadItem>> = _downloadsFlow.asStateFlow()
 
     private var lastSpeedCalcTime = System.currentTimeMillis()
-    private var lastSpeedCalcTimeMap = HashMap<String, Long>()
-    private var lastDownloadedBytesMap = HashMap<String, Long>()
-    private var lastDownloadRetryTimeMap = HashMap<Int, Long>()
-    private var lastProgressLogTimeMap = HashMap<String, Long>()
-    private var lastBytesIncreaseTimeMap = HashMap<String, Long>()
-    private var lastBytesCountMap = HashMap<String, Long>()
-    private var consecutiveFetchFailuresMap = HashMap<String, Int>()
+    private val lastSpeedCalcTimeMap = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val lastDownloadedBytesMap = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val lastDownloadRetryTimeMap = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+    private val lastProgressLogTimeMap = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val lastBytesIncreaseTimeMap = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val lastBytesCountMap = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val consecutiveFetchFailuresMap = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val finalizingIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var isInitialized = false
     private var downloadLoopJob: Job? = null
 
     fun init(context: Context) {
-        loadFromPrefs(context)
+        val appContext = context.applicationContext
+        if (!isInitialized) {
+            synchronized(downloadsMap) {
+                if (!isInitialized) {
+                    loadFromPrefs(appContext)
+                    isInitialized = true
+                }
+            }
+        }
         if (hasActiveDownloads()) {
-            startDownloadLoop(context)
+            startDownloadLoop(appContext)
         }
     }
 
@@ -588,9 +598,7 @@ object DownloadManager {
 
             if (fileObj != null) {
                 consecutiveFetchFailuresMap.remove(item.id)
-                withContext(Dispatchers.Main) {
-                    onFileUpdate(context, fileObj)
-                }
+                onFileUpdate(context, fileObj)
 
                 val lastBytes = lastBytesCountMap[item.id] ?: -1L
                 if (fileObj.local.downloadedSize > lastBytes) {
@@ -751,13 +759,13 @@ object DownloadManager {
                 if (fileObj != null) {
                     val partKey = "${item.id}_part_$p"
                     consecutiveFetchFailuresMap.remove(partKey)
-                    lastBytesCountMap[partKey] = fileObj.local.downloadedSize
 
                     val tdlibPath = fileObj.local?.path ?: ""
                     val isPartDone = fileObj.local.isDownloadingCompleted ||
                         (expectedPartSize > 0 && fileObj.local.downloadedSize >= expectedPartSize)
 
                     if (isPartDone) {
+                        lastBytesCountMap[partKey] = fileObj.local.downloadedSize
                         if (tdlibPath.isNotBlank()) {
                             val source = File(tdlibPath)
                             if (source.exists()) {
@@ -899,9 +907,23 @@ object DownloadManager {
     }
 
     private fun finalizeMultiPartMerge(context: Context, item: DownloadItem) {
+        if (!finalizingIds.add(item.id)) return
+        val appContext = context.applicationContext
+        val snapshotLocalPath: String
+        val snapshotPartCount: Int
+        val snapshotPartIds: List<Int>
+        val snapshotTotalBytes: Long
+        val snapshotTitle: String
         synchronized(downloadsMap) {
+            snapshotLocalPath = item.localPath
+            snapshotPartCount = item.partFileIds.size
+            snapshotPartIds = item.partFileIds.toList()
+            snapshotTotalBytes = item.totalBytes
+            snapshotTitle = item.title
+        }
+        CoroutineScope(Dispatchers.IO).launch {
             try {
-                val targetFile = File(item.localPath)
+                val targetFile = File(snapshotLocalPath)
                 if (targetFile.parentFile?.exists() == false) {
                     targetFile.parentFile?.mkdirs()
                 }
@@ -909,8 +931,8 @@ object DownloadManager {
 
                 FileOutputStream(targetFile, true).use { outStream ->
                     val buffer = ByteArray(256 * 1024)
-                    for (i in 0 until item.partFileIds.size) {
-                        val partFile = getPartTempFile(context, item.id, i)
+                    for (i in 0 until snapshotPartCount) {
+                        val partFile = getPartTempFile(appContext, item.id, i)
                         if (partFile.exists()) {
                             FileInputStream(partFile).use { inStream ->
                                 var readBytes: Int
@@ -923,25 +945,38 @@ object DownloadManager {
                     }
                 }
 
-                item.status = DownloadStatus.COMPLETED
-                item.downloadedBytes = item.totalBytes
-                item.speedBytesPerSec = 0L
-                resetSpeedTracking(item.id)
-                item.partFileIds.forEach { partId ->
+                snapshotPartIds.forEach { partId ->
                     if (partId != 0) {
                         runCatching { TelegramClient.deleteFile(partId) }
                     }
                 }
-                saveToPrefs(context)
-                updateFlow()
-                TeleflixLogger.log(TAG, "Successfully merged all ${item.partFileIds.size} parts and purged TDLib part caches for '${item.title}'")
-                processNextQueuedItem(context)
+
+                synchronized(downloadsMap) {
+                    val live = downloadsMap[item.id]
+                    if (live != null) {
+                        live.status = DownloadStatus.COMPLETED
+                        live.downloadedBytes = snapshotTotalBytes
+                        live.speedBytesPerSec = 0L
+                        resetSpeedTracking(live.id)
+                        saveToPrefs(appContext)
+                        updateFlow()
+                    }
+                }
+                TeleflixLogger.log(TAG, "Successfully merged all $snapshotPartCount parts and purged TDLib part caches for '$snapshotTitle'")
+                processNextQueuedItem(appContext)
             } catch (e: Exception) {
                 Log.e(TAG, "Error merging multipart download: ${e.message}", e)
-                item.status = DownloadStatus.FAILED
-                saveToPrefs(context)
-                updateFlow()
-                processNextQueuedItem(context)
+                synchronized(downloadsMap) {
+                    val live = downloadsMap[item.id]
+                    if (live != null) {
+                        live.status = DownloadStatus.FAILED
+                        saveToPrefs(appContext)
+                        updateFlow()
+                    }
+                }
+                processNextQueuedItem(appContext)
+            } finally {
+                finalizingIds.remove(item.id)
             }
         }
     }
@@ -1187,6 +1222,8 @@ object DownloadManager {
     }
 
     fun onFileUpdate(context: Context, file: TdApi.File) {
+        val appContext = context.applicationContext
+        var pendingCopy: Pair<DownloadItem, String>? = null
         synchronized(downloadsMap) {
             var updated = false
             val now = System.currentTimeMillis()
@@ -1237,54 +1274,17 @@ object DownloadManager {
                             (file.local.isDownloadingCompleted || (item.totalBytes > 0 && file.local.downloadedSize >= item.totalBytes))
 
                         if (isCompleted) {
-                            var copySuccess = false
                             if (tdlibPath.isNotBlank()) {
-                                try {
-                                    val source = File(tdlibPath)
-                                    val cleanPath = cleanFilePath(item.localPath)
-                                    item.localPath = cleanPath
-                                    val target = File(cleanPath)
-
-                                    if (source.exists() && source.length() > 0) {
-                                        // Verify size sanity: ensure source isn't truncated before declaring complete
-                                        if (item.totalBytes > 0 && source.length() < (item.totalBytes * 0.95)) {
-                                            TeleflixLogger.log(TAG, "Source file size (${source.length()}) significantly less than expected totalBytes (${item.totalBytes}) for '${item.title}'. Postponing copy...", isError = true)
-                                        } else {
-                                            if (target.parentFile?.exists() == false) {
-                                                target.parentFile?.mkdirs()
-                                            }
-                                            if (source.absolutePath != target.absolutePath) {
-                                                fastCopyFile(source, target)
-                                                if (source.exists() && target.length() < source.length()) {
-                                                    TeleflixLogger.log(TAG, "fastCopyFile incomplete (${target.length()}/${source.length()} bytes). Falling back to InputStream copy...")
-                                                    source.copyTo(target, overwrite = true)
-                                                }
-                                                TeleflixLogger.log(TAG, "Copied completed download to ${target.absolutePath} (${target.length()} bytes)")
-                                                if (target.exists() && target.length() >= source.length() && target.length() > 0) {
-                                                    copySuccess = true
-                                                    runCatching { TelegramClient.deleteFile(item.fileId) }
-                                                    runCatching { source.delete() }
-                                                    TeleflixLogger.log(TAG, "Purged internal TDLib download cache for completed fileId=${item.fileId}")
-                                                } else {
-                                                    TeleflixLogger.log(TAG, "Preserving source TDLib cache: target file size mismatch (${target.length()} vs ${source.length()} bytes)", isError = true)
-                                                }
-                                            } else {
-                                                copySuccess = true
-                                            }
-                                        }
-                                    }
-                                } catch (e: Exception) {
-                                    TeleflixLogger.log(TAG, "Failed copying completed download: ${e.message}", isError = true)
+                                if (finalizingIds.add(item.id)) {
+                                    pendingCopy = Pair(item.copy(), tdlibPath)
                                 }
-                            }
-
-                            if (copySuccess || tdlibPath.isBlank()) {
+                            } else {
                                 item.status = DownloadStatus.COMPLETED
                                 if (item.totalBytes > 0) item.downloadedBytes = item.totalBytes
                                 item.speedBytesPerSec = 0L
                                 resetSpeedTracking(item.id)
                                 TeleflixLogger.log(TAG, "Download COMPLETED for '${item.title}': downloaded=${item.downloadedBytes}/${item.totalBytes} bytes")
-                                processNextQueuedItem(context)
+                                processNextQueuedItem(appContext)
                             }
                         } else if (file.local.isDownloadingActive && item.status != DownloadStatus.DOWNLOADING) {
                             item.status = DownloadStatus.DOWNLOADING
@@ -1297,8 +1297,71 @@ object DownloadManager {
             }
 
             if (updated) {
-                saveToPrefs(context)
+                saveToPrefs(appContext)
                 updateFlow()
+            }
+        }
+
+        // Perform multi-GB file copy off the lock and off the Main thread
+        val copyTask = pendingCopy
+        if (copyTask != null) {
+            val (snapshot, tdlibPath) = copyTask
+            CoroutineScope(Dispatchers.IO).launch {
+                var copySuccess = false
+                var cleanedPath = snapshot.localPath
+                try {
+                    val source = File(tdlibPath)
+                    cleanedPath = cleanFilePath(snapshot.localPath)
+                    val target = File(cleanedPath)
+
+                    if (source.exists() && source.length() > 0) {
+                        if (snapshot.totalBytes > 0 && source.length() < (snapshot.totalBytes * 0.95)) {
+                            TeleflixLogger.log(TAG, "Source file size (${source.length()}) significantly less than expected totalBytes (${snapshot.totalBytes}) for '${snapshot.title}'. Postponing copy...", isError = true)
+                        } else {
+                            if (target.parentFile?.exists() == false) {
+                                target.parentFile?.mkdirs()
+                            }
+                            if (source.absolutePath != target.absolutePath) {
+                                fastCopyFile(source, target)
+                                if (source.exists() && target.length() < source.length()) {
+                                    TeleflixLogger.log(TAG, "fastCopyFile incomplete (${target.length()}/${source.length()} bytes). Falling back to InputStream copy...")
+                                    source.copyTo(target, overwrite = true)
+                                }
+                                TeleflixLogger.log(TAG, "Copied completed download to ${target.absolutePath} (${target.length()} bytes)")
+                                if (target.exists() && target.length() >= source.length() && target.length() > 0) {
+                                    copySuccess = true
+                                    runCatching { TelegramClient.deleteFile(snapshot.fileId) }
+                                    runCatching { source.delete() }
+                                    TeleflixLogger.log(TAG, "Purged internal TDLib download cache for completed fileId=${snapshot.fileId}")
+                                } else {
+                                    TeleflixLogger.log(TAG, "Preserving source TDLib cache: target file size mismatch (${target.length()} vs ${source.length()} bytes)", isError = true)
+                                }
+                            } else {
+                                copySuccess = true
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    TeleflixLogger.log(TAG, "Failed copying completed download: ${e.message}", isError = true)
+                } finally {
+                    if (copySuccess) {
+                        synchronized(downloadsMap) {
+                            val live = downloadsMap[snapshot.id]
+                            if (live != null) {
+                                live.localPath = cleanedPath
+                                live.status = DownloadStatus.COMPLETED
+                                if (live.totalBytes > 0) live.downloadedBytes = live.totalBytes
+                                live.speedBytesPerSec = 0L
+                                resetSpeedTracking(live.id)
+                                saveToPrefs(appContext)
+                                updateFlow()
+                            }
+                        }
+                        TeleflixLogger.log(TAG, "Download COMPLETED for '${snapshot.title}': downloaded=${snapshot.totalBytes}/${snapshot.totalBytes} bytes")
+                        processNextQueuedItem(appContext)
+                    }
+                    finalizingIds.remove(snapshot.id)
+                }
             }
         }
     }

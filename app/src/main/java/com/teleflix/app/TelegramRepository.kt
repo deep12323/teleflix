@@ -55,6 +55,10 @@ data class TelegramChatInfo(
 
 object TelegramRepository {
     private const val TAG = "TelegramRepository"
+    private val NUMERIC_EXT_REGEX = Regex("""^\d+$""")
+    private val PART_EXT_REGEX = Regex(""".*\.part\d+$""")
+    private val PRIOR_CONTAINER_EXT_REGEX = Regex("""\.(zip|mkv|mp4|avi|mov|wmv|ts|flv|rar|7z|tar|iso)$""", RegexOption.IGNORE_CASE)
+    private val AUDIO_CHANNEL_KEYWORD_REGEX = Regex("""(?i)\b(dd|ddp|dts|dts-hd|ac3|aac|eac3|atmos|truehd|flac|audio|ch|channels)[\._\s-]*[0-9]$""")
 
     val groupPartsCache = java.util.concurrent.ConcurrentHashMap<String, List<TelegramVideoMessage>>()
     val groupCache = java.util.concurrent.ConcurrentHashMap<String, Pair<List<Pair<Long, Long>>, List<Long>>>()
@@ -82,7 +86,7 @@ object TelegramRepository {
         clean.toLongOrNull()?.let { cachedForumTopics.remove(it) }
     }
 
-    private var appContext: Context? = null
+    @Volatile private var appContext: Context? = null
 
     val authState: StateFlow<TelegramAuthState> = TelegramClient.authState
 
@@ -174,31 +178,32 @@ object TelegramRepository {
         }
     }
 
-    suspend fun getCacheSize(context: Context): Long {
-        return try {
-            var total = 0L
-            total += getFolderSize(context.cacheDir)
-            total += getFolderSize(context.externalCacheDir)
-            
-            val tdlibDir1 = File(context.cacheDir, "tdlib_files")
-            val tdlibDir2 = File(context.filesDir, "tdlib_files")
-            val tdlibDir3 = File(context.filesDir, "tdlib")
-            
-            listOf(tdlibDir1, tdlibDir2, tdlibDir3).forEach { dir ->
-                if (dir.exists()) {
-                    dir.walkBottomUp().filter { it.isFile }.forEach { f ->
-                        val name = f.name.lowercase()
-                        val pName = f.parentFile?.name?.lowercase() ?: ""
-                        if (!name.contains("binlog") && !name.contains("sqlite") && !pName.contains("db")) {
-                            total += f.length()
-                        }
-                    }
-                }
-            }
+    data class StorageBreakdown(
+        val cacheBytes: Long,
+        val tdlibDbBytes: Long,
+        val tdlibMediaBytes: Long,
+        val appDataBytes: Long
+    )
 
-            val stats = try { TelegramClient.sendRequest(TdApi.GetStorageStatisticsFast()) as? TdApi.StorageStatisticsFast } catch (e: Exception) { null }
-            val tdlibReported = stats?.filesSize ?: 0L
-            if (tdlibReported > total) tdlibReported else total
+    suspend fun getStorageBreakdown(context: Context): StorageBreakdown = withContext(Dispatchers.IO) {
+        val cacheBytes = getFolderSize(context.cacheDir) + getFolderSize(context.externalCacheDir)
+        val tdlibFilesCache = getFolderSize(File(context.cacheDir, "tdlib_files"))
+        val legacyTdlibFiles = getFolderSize(File(context.filesDir, "tdlib_files"))
+        val tdlibDbBytes = getFolderSize(File(context.filesDir, "tdlib"))
+        val appDataBytes = getFolderSize(context.filesDir)
+        StorageBreakdown(
+            cacheBytes = cacheBytes + legacyTdlibFiles,
+            tdlibDbBytes = tdlibDbBytes,
+            tdlibMediaBytes = tdlibFilesCache + legacyTdlibFiles,
+            appDataBytes = appDataBytes
+        )
+    }
+
+    suspend fun getCacheSize(context: Context): Long = withContext(Dispatchers.IO) {
+        try {
+            // Report actual on-disk cache size (matches Android Storage -> Cache),
+            // without double-counting cacheDir/tdlib_files or adding TDLib's database/stale stats.
+            getStorageBreakdown(context).cacheBytes
         } catch (e: Exception) {
             0L
         }
@@ -208,13 +213,11 @@ object TelegramRepository {
         try {
             TelegramClient.clearMediaCache(context)
         } catch (_: Exception) {}
-        
+
         try {
             clearFolder(context.cacheDir, preserveDb = true, preservePosters = !clearPosters)
             clearFolder(context.externalCacheDir, preserveDb = true, preservePosters = !clearPosters)
-            clearFolder(File(context.cacheDir, "tdlib_files"), preserveDb = true, preservePosters = !clearPosters)
             clearFolder(File(context.filesDir, "tdlib_files"), preserveDb = true, preservePosters = !clearPosters)
-            clearFolder(File(context.filesDir, "tdlib"), preserveDb = true, preservePosters = !clearPosters)
         } catch (_: Exception) {}
     }
 
@@ -355,8 +358,9 @@ object TelegramRepository {
     private const val KEY_CHATS_JSON = "cached_chats_json"
 
     fun getCachedJoinedChatsInfo(context: Context? = null): List<TelegramChatInfo> {
-        if (!cachedJoinedChats.isNullOrEmpty()) {
-            return cachedJoinedChats!!
+        val memCached = cachedJoinedChats
+        if (!memCached.isNullOrEmpty()) {
+            return memCached
         }
         val ctx = try { getContext(context) } catch (_: Exception) { null } ?: return emptyList()
         val prefs = ctx.getSharedPreferences(CHATS_CACHE_PREFS, Context.MODE_PRIVATE)
@@ -608,7 +612,7 @@ object TelegramRepository {
         val clean = identifier.trim()
         if (clean.isEmpty()) return "Telegram Channel"
         val isNumeric = clean.startsWith("-") || clean.toLongOrNull() != null
-        val context = getContext()
+        val context = try { getContext() } catch (_: Exception) { return if (isNumeric) "Telegram Channel" else clean }
         val prefs = context.getSharedPreferences(TITLE_CACHE_PREFS, Context.MODE_PRIVATE)
         val cachedTitle = prefs.getString(clean, null)
 
@@ -626,7 +630,7 @@ object TelegramRepository {
 
         return try {
             val chat = TelegramClient.sendRequest(TdApi.GetChat(chatId)) as? TdApi.Chat
-            if (chat != null && chat.title.isNotBlank() && chat.title.toLongOrNull() == null && !chat.title.startsWith("-")) {
+            if (chat != null && chat.title.isNotBlank() && chat.title.toLongOrNull() == null) {
                 prefs.edit().putString(clean, chat.title).putString(chatId.toString(), chat.title).apply()
                 chat.title
             } else {
@@ -1002,7 +1006,7 @@ object TelegramRepository {
         return results
     }
 
-    private var cachedCustomChannels: List<String> = emptyList()
+    @Volatile private var cachedCustomChannels: List<String> = emptyList()
 
     fun getCustomChannels(context: Context): List<String> {
         val prefs = context.getSharedPreferences("teleflix_tdlib_prefs", Context.MODE_PRIVATE)
@@ -1180,8 +1184,9 @@ object TelegramRepository {
                 val hasAudioExt = ext in listOf("mp3", "flac", "aac", "ogg", "opus", "wav", "wma", "m4a", "alac", "aiff", "ape", "wv")
                 val hasAudioMime = mime.startsWith("audio/")
 
+                val isNonMediaExt = ext in listOf("srt", "sub", "ass", "vtt", "nfo", "txt", "jpg", "jpeg", "png", "webp", "gif", "pdf", "apk", "torrent", "json", "xml")
                 val isArchiveOrSplit = ext in listOf("rar", "7z", "tar", "gz", "bz2")
-                val isSplitFile = ext.matches(Regex("^\\d+$")) || filename.lowercase().matches(Regex(""".*\.part\d+$"""))
+                val isSplitFile = ext.matches(NUMERIC_EXT_REGEX) || filenameLower.matches(PART_EXT_REGEX)
                 
                 val isNonMediaZipName = listOf("sub", "subs", "subtitle", "subtitles", "srt", "txt", "nfo", "poster", "font", "apk", "pdf", "doc").any {
                     filenameLower.startsWith(it) || filenameLower.contains("$it.zip") || filenameLower.contains("${it}_") || filenameLower.contains("-$it")
@@ -1192,8 +1197,8 @@ object TelegramRepository {
                     listOf("movie", "series", "season", "complete", "pack", "mkv", "mp4", "hd", "720", "1080", "4k").any { filenameLower.contains(it) }
                 )
                 
-                val isVideo = !isArchiveOrSplit && !isSplitFile && !isZipFile && (hasVideoExt || hasVideoMime || hasVideoKeywords)
-                val isAudio = !isArchiveOrSplit && !isSplitFile && !isZipFile && (hasAudioExt || hasAudioMime)
+                val isVideo = !isNonMediaExt && !isArchiveOrSplit && !isSplitFile && !isZipFile && (hasVideoExt || hasVideoMime || hasVideoKeywords)
+                val isAudio = !isNonMediaExt && !isArchiveOrSplit && !isSplitFile && !isZipFile && (hasAudioExt || hasAudioMime)
                 
                 if (!isVideo && !isAudio && !isSplitFile && !isZipFile) return
 
@@ -1253,7 +1258,8 @@ object TelegramRepository {
                     "$filename.$ext"
                 }
                 val key = displayName to audio.audio.size
-                if (seen.add(key)) {
+                val isNew = synchronized(seen) { seen.add(key) }
+                if (isNew) {
                     val item = TelegramVideoMessage(
                         messageId = msg.id,
                         chatId = msg.chatId,
@@ -1266,7 +1272,7 @@ object TelegramRepository {
                         thumbnailFileId = audio.albumCoverThumbnail?.file?.id
                     )
                     TelegramStreamingProxy.registerFileMessage(item.fileId, item.chatId, item.messageId)
-                    results.add(item)
+                    synchronized(results) { results.add(item) }
                 }
             }
         }
@@ -1281,8 +1287,8 @@ object TelegramRepository {
         forceRefresh: Boolean = false
     ): Pair<List<TelegramVideoMessage>, Long> = coroutineScope {
         val cacheKey = "$channelUsernameOrId-$fromMessageId-$topicId-$limit-$includeAudio"
-        if (!forceRefresh && channelMediaCache.containsKey(cacheKey)) {
-            return@coroutineScope channelMediaCache[cacheKey]!!
+        if (!forceRefresh) {
+            channelMediaCache[cacheKey]?.let { return@coroutineScope it }
         }
 
         val results = java.util.Collections.synchronizedList(mutableListOf<TelegramVideoMessage>())
@@ -1370,6 +1376,9 @@ object TelegramRepository {
         }
         val res = Pair(sorted, minNextMessageId)
         if (sorted.isNotEmpty()) {
+            if (channelMediaCache.size > 150) {
+                channelMediaCache.keys.take(50).forEach { channelMediaCache.remove(it) }
+            }
             channelMediaCache[cacheKey] = res
         }
         return@coroutineScope res
@@ -1441,6 +1450,10 @@ object TelegramRepository {
             })
             val hist = chatHistoryRes as? TdApi.Messages
             hist?.messages?.forEach { msg ->
+                if (topicId > 0) {
+                    val msgTopic = (msg.topicId as? TdApi.MessageTopicForum)?.forumTopicId ?: 0
+                    if (msgTopic != topicId) return@forEach
+                }
                 extractMediaMessage(msg, seen, results)
             }
         } catch (e: Exception) {
@@ -1510,6 +1523,10 @@ object TelegramRepository {
                     })
                     val msgs = (historyResult as? TdApi.Messages) ?: return@async 0L
                     for (msg in msgs.messages) {
+                        if (topicId > 0) {
+                            val msgTopic = (msg.topicId as? TdApi.MessageTopicForum)?.forumTopicId ?: 0
+                            if (msgTopic != topicId) continue
+                        }
                         extractMediaMessage(msg, seen, results)
                     }
                     msgs.messages.maxOfOrNull { it.id } ?: 0L
@@ -1678,15 +1695,21 @@ object TelegramRepository {
             if (!isAudioChannelDigit) return false
 
             // If it has a known archive/media extension before the dot, e.g. .zip.01, .mkv.1, .rar.1
-            val hasPriorContainerExt = Regex("""\.(zip|mkv|mp4|avi|mov|wmv|ts|flv|rar|7z|tar|iso)$""", RegexOption.IGNORE_CASE).containsMatchIn(rawBase)
+            val hasPriorContainerExt = PRIOR_CONTAINER_EXT_REGEX.containsMatchIn(rawBase)
             if (hasPriorContainerExt) return false
 
             // Check if preceded by audio indicator: DD 5.1, DTS 5.1, AC3 5.1, AAC 2.0, TrueHD 7.1, etc.
-            val hasAudioKeyword = Regex("""(?i)\b(dd|ddp|dts|dts-hd|ac3|aac|eac3|atmos|truehd|flac|audio|ch|channels)[\._\s-]*[0-9]$""").containsMatchIn(rawBase)
+            val hasAudioKeyword = AUDIO_CHANNEL_KEYWORD_REGEX.containsMatchIn(rawBase)
             if (hasAudioKeyword) return true
 
-            // If digits is single digit (e.g. 5.1, 7.1, 2.0) and ends with audio channel digit without prior container ext
-            if (digits.length == 1 && digits in listOf("0", "1", "2")) return true
+            // Match only classic channel layouts like 5.1, 7.1, 2.0, 2.1, 4.0, 6.1 (avoid matching years like 2021.1)
+            if (digits.length == 1 && digits in listOf("0", "1")) {
+                val baseTrim = rawBase.trimEnd()
+                val prevTwo = if (baseTrim.length >= 2) baseTrim[baseTrim.length - 2] else ' '
+                if (!prevTwo.isDigit() && lastChar in listOf("2", "4", "5", "6", "7")) {
+                    return true
+                }
+            }
 
             return false
         }
@@ -1869,18 +1892,18 @@ object TelegramRepository {
     fun groupAndPreserveOrder(messages: List<TelegramVideoMessage>): List<DisplayItem> {
         if (messages.isEmpty()) return emptyList()
 
-        val messageIndexMap = messages.withIndex().associate { it.value.messageId to it.index }
+        val messageIndexMap = messages.withIndex().associate { (it.value.chatId to it.value.messageId) to it.index }
         val (splitGroups, individualFiles) = groupSplitFiles(messages)
 
         val items = mutableListOf<DisplayItem>()
 
         for (group in splitGroups) {
-            val minIndex = group.parts.mapNotNull { messageIndexMap[it.messageId] }.minOrNull() ?: 0
+            val minIndex = group.parts.mapNotNull { messageIndexMap[it.chatId to it.messageId] }.minOrNull() ?: 0
             items.add(DisplayItem.Group(group, minIndex))
         }
 
         for (msg in individualFiles) {
-            val index = messageIndexMap[msg.messageId] ?: 0
+            val index = messageIndexMap[msg.chatId to msg.messageId] ?: 0
             items.add(DisplayItem.Single(msg, index))
         }
 
@@ -1929,16 +1952,16 @@ object TelegramRepository {
 
     suspend fun getFreshMergedMediaUrl(parts: List<Pair<Long, Long>>, baseName: String, partSizes: List<Long>): String? = withContext(Dispatchers.IO) {
         try {
-            val freshFileIds = mutableListOf<Int>()
-            val chatIds = mutableListOf<Long>()
-            val messageIds = mutableListOf<Long>()
-            for ((chatId, messageId) in parts) {
-                val fId = getFreshFileId(chatId, messageId) ?: return@withContext null
-                freshFileIds.add(fId)
-                chatIds.add(chatId)
-                messageIds.add(messageId)
+            val freshFileIds = coroutineScope {
+                parts.map { (chatId, messageId) ->
+                    async { getFreshFileId(chatId, messageId) }
+                }.awaitAll()
             }
-            getMergedStreamUrl(freshFileIds, baseName, partSizes, chatIds, messageIds)
+            if (freshFileIds.any { it == null }) return@withContext null
+            val nonNullIds = freshFileIds.filterNotNull()
+            val chatIds = parts.map { it.first }
+            val messageIds = parts.map { it.second }
+            getMergedStreamUrl(nonNullIds, baseName, partSizes, chatIds, messageIds)
         } catch (e: Exception) {
             android.util.Log.e("TelegramRepository", "Failed to refresh merged media URL for $baseName: ${e.message}")
             null

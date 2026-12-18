@@ -125,6 +125,8 @@ class MainActivity : AppCompatActivity() {
     private var activeMediaIdForResume: String = ""
     private var activeStreamUrlForResume: String = ""
     private var activeTitleForResume: String = ""
+    private var hasPromptedNotifications: Boolean = false
+    private var currentOpenChannelTitle: String = ""
 
     private fun extractFileIdsFromUrl(url: String): List<Int> {
         return PlayerHelper.extractFileIdsFromUrl(url)
@@ -265,7 +267,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        TelegramRepository.initialize(this)
+        TelegramRepository.initialize(applicationContext)
         if (savedInstanceState == null) {
             TeleflixLogger.clearLogsOnExit()
         }
@@ -339,7 +341,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        DownloadManager.init(this)
+        DownloadManager.init(applicationContext)
 
         downloadsButton = TextView(this).apply {
             text = "📥"
@@ -972,7 +974,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = lp
             setImageResource(android.R.drawable.ic_media_play)
             setColorFilter(Color.WHITE)
-            background = UITheme.createBadgeDrawable(this@MainActivity, UITheme.PRIMARY, sz / 2)
+            background = UITheme.createBadgeDrawable(this@MainActivity, UITheme.PRIMARY, 28)
             elevation = UITheme.dpToPx(this@MainActivity, 8).toFloat()
             isClickable = true
             isFocusable = true
@@ -1046,10 +1048,15 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        TelegramRepository.initialize(this)
+        TelegramRepository.initialize(applicationContext)
+        val runInBg = getSharedPreferences("teleflix_preferences", android.content.Context.MODE_PRIVATE)
+            .getBoolean("pref_run_in_background", true)
         if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 101)
-        } else {
+            if (!hasPromptedNotifications) {
+                hasPromptedNotifications = true
+                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 101)
+            }
+        } else if (runInBg) {
             try { TelegramService.start(this) } catch (_: Exception) {}
         }
         updateStatusButton()
@@ -2378,6 +2385,7 @@ class MainActivity : AppCompatActivity() {
         isInSearchMode = false
         isBrowsingFromBeginning = false
         currentOpenChannelId = channelUsername
+        currentOpenChannelTitle = title
         currentOpenTopicId = 0
         lastTelegramFromMessageId = 0L
         hasMoreItems = true
@@ -2475,7 +2483,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadTelegramTopicMedia(topicKey: String, topicTitle: String) {
-        val parts = topicKey.split("_")
+        val parts = topicKey.split("_", limit = 4)
         val topicId = parts.getOrNull(2)?.toIntOrNull() ?: 0
         val channelUsername = parts.getOrNull(3) ?: currentOpenChannelId ?: ""
 
@@ -4628,35 +4636,278 @@ class MainActivity : AppCompatActivity() {
         mediaId: String
     ) {
         val (methodName, descText) = when (compressionMethod) {
-            8 -> Pair("DEFLATE", "This split archive was uploaded using DEFLATE compression.")
-            14 -> Pair("LZMA", "This split archive was uploaded using LZMA compression.")
-            12 -> Pair("BZIP2", "This split archive was uploaded using BZIP2 compression.")
-            999 -> Pair("Non-Streamable Archive", "This multi-part file is a compressed archive and does not contain raw video stream headers.")
-            else -> Pair("Method $compressionMethod", "This file is compressed using method $compressionMethod.")
+            8 -> Pair("DEFLATE", "This archive uses DEFLATE compression, which video players cannot stream directly over the network.")
+            14 -> Pair("LZMA", "This archive uses LZMA compression, which video players cannot stream directly over the network.")
+            12 -> Pair("BZIP2", "This archive uses BZIP2 compression, which video players cannot stream directly over the network.")
+            999 -> Pair("Non-Streamable", "This file is a compressed archive without raw video stream headers, so players may treat it as broken audio.")
+            else -> Pair("Method $compressionMethod", "This file uses compression method $compressionMethod and cannot be streamed directly.")
         }
+
+        val isMerged = streamUrl.contains("/merged/")
+        val mergedIds = if (isMerged) {
+            streamUrl.substringAfter("/merged/").substringBefore("?").substringBefore("/")
+                .split(",").mapNotNull { it.toIntOrNull() }
+        } else {
+            emptyList()
+        }
+        val cleanTitle = title.replace(Regex("""^[📦🗄️⚡🎬🎥📽️\s]+"""), "").trim().ifBlank { "Archive File" }
+        val badgeText = if (mergedIds.size > 1) "$methodName  •  ${mergedIds.size} Parts" else methodName
+
         TeleflixLogger.log("MainActivity", "Showing compressed archive dialog for '$title' ($methodName)")
         runOnUiThread {
-            AlertDialog.Builder(this)
-                .setTitle("📦 Compressed Archive ($methodName)")
-                .setMessage("$descText\n\nVideo players cannot stream compressed archives over the network and will misidentify them as broken audio files.\n\nTo watch this movie, please download all parts to your device and extract them with 7-Zip or ZArchiver.")
-                .setPositiveButton("📥 Download Parts") { _, _ ->
-                    val isMerged = streamUrl.contains("/merged/")
-                    if (isMerged) {
-                        val segment = streamUrl.substringAfter("/merged/").substringBefore("?")
-                        val ids = segment.substringBefore("/").split(",").mapNotNull { it.toIntOrNull() }
-                        ids.forEach { fId ->
-                            DownloadManager.startDownload(this@MainActivity, "$title (Part)", "$title.part", fId, 0L, 0L, "", 0L)
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            fun dp(v: Int) = UITheme.dpToPx(this, v)
+
+            var dialog: AlertDialog? = null
+
+            val rootCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = UITheme.createCardShape(this@MainActivity, UITheme.SURFACE, 22, UITheme.STROKE_COLOR, 1)
+                setPadding(dp(20), dp(22), dp(20), dp(18))
+            }
+
+            // Icon badge
+            val iconCircle = TextView(this).apply {
+                text = "📦"
+                textSize = 24f
+                gravity = android.view.Gravity.CENTER
+                val size = dp(56)
+                layoutParams = LinearLayout.LayoutParams(size, size).apply {
+                    gravity = android.view.Gravity.CENTER_HORIZONTAL
+                    bottomMargin = dp(12)
+                }
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(Color.parseColor("#24FACC15"))
+                    setStroke(dp(1), Color.parseColor("#55FACC15"))
+                }
+            }
+            rootCard.addView(iconCircle)
+
+            // Title
+            val titleView = TextView(this).apply {
+                text = "Compressed Archive"
+                textSize = 19f
+                setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL))
+                setTextColor(Color.parseColor(UITheme.TEXT_PRIMARY))
+                gravity = android.view.Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            }
+            rootCard.addView(titleView)
+
+            // Method pill badge
+            val methodPill = TextView(this).apply {
+                text = badgeText.uppercase(java.util.Locale.US)
+                textSize = 10.5f
+                letterSpacing = 0.05f
+                setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL))
+                setTextColor(Color.parseColor(UITheme.WARNING))
+                gravity = android.view.Gravity.CENTER
+                setPadding(dp(11), dp(4), dp(11), dp(4))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                    setColor(Color.parseColor("#1FFACC15"))
+                    setStroke(dp(1), Color.parseColor("#44FACC15"))
+                    cornerRadius = dp(20).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    gravity = android.view.Gravity.CENTER_HORIZONTAL
+                    bottomMargin = dp(14)
+                }
+            }
+            rootCard.addView(methodPill)
+
+            // File name chip
+            val fileChip = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                background = UITheme.createCardShape(this@MainActivity, UITheme.CARD, 12, "#2A3040", 1)
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(12) }
+            }
+            val fileIcon = TextView(this).apply {
+                text = "🗂️"
+                textSize = 14f
+                setPadding(0, 0, dp(8), 0)
+            }
+            val fileNameText = TextView(this).apply {
+                text = cleanTitle
+                textSize = 12.5f
+                setTextColor(Color.parseColor("#E5E7EB"))
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            fileChip.addView(fileIcon)
+            fileChip.addView(fileNameText)
+            rootCard.addView(fileChip)
+
+            // Concise explanation
+            val descView = TextView(this).apply {
+                text = descText
+                textSize = 13f
+                setLineSpacing(0f, 1.25f)
+                setTextColor(Color.parseColor(UITheme.TEXT_SECONDARY))
+                gravity = android.view.Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(14) }
+            }
+            rootCard.addView(descView)
+
+            // 2-step guide card
+            val stepsBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = UITheme.createCardShape(this@MainActivity, "#11141C", 14, "#232838", 1)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(18) }
+            }
+            val stepsHeader = TextView(this).apply {
+                text = "HOW TO WATCH"
+                textSize = 10f
+                letterSpacing = 0.08f
+                setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL))
+                setTextColor(Color.parseColor("#6B7280"))
+                setPadding(0, 0, 0, dp(8))
+            }
+            stepsBox.addView(stepsHeader)
+
+            fun addStep(num: String, label: String, bottomGapDp: Int) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(bottomGapDp) }
+                }
+                val numBadge = TextView(this).apply {
+                    text = num
+                    textSize = 11f
+                    gravity = android.view.Gravity.CENTER
+                    setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL))
+                    setTextColor(Color.parseColor("#FDE047"))
+                    val bSize = dp(22)
+                    layoutParams = LinearLayout.LayoutParams(bSize, bSize).apply {
+                        rightMargin = dp(10)
+                    }
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        shape = android.graphics.drawable.GradientDrawable.OVAL
+                        setColor(Color.parseColor("#22FACC15"))
+                    }
+                }
+                val stepText = TextView(this).apply {
+                    text = label
+                    textSize = 12.5f
+                    setTextColor(Color.parseColor("#D1D5DB"))
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                row.addView(numBadge)
+                row.addView(stepText)
+                stepsBox.addView(row)
+            }
+
+            addStep("1", if (mergedIds.size > 1) "Download all ${mergedIds.size} parts to your device" else "Download the archive file to your device", 8)
+            addStep("2", "Extract with ZArchiver or 7-Zip, then play the video", 0)
+            rootCard.addView(stepsBox)
+
+            // Primary CTA: Download Parts / Download File
+            val downloadBtn = TextView(this).apply {
+                text = if (mergedIds.size > 1) "📥  Download All ${mergedIds.size} Parts" else "📥  Download File"
+                textSize = 14.5f
+                gravity = android.view.Gravity.CENTER
+                setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL))
+                setTextColor(Color.WHITE)
+                background = UITheme.createRippleCardShape(this@MainActivity, UITheme.PRIMARY, 14, UITheme.PRIMARY)
+                setPadding(dp(16), dp(13), dp(16), dp(13))
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
+                setOnClickListener {
+                    dialog?.dismiss()
+                    if (isMerged && mergedIds.isNotEmpty()) {
+                        mergedIds.forEachIndexed { idx, fId ->
+                            DownloadManager.startDownload(
+                                this@MainActivity,
+                                "$cleanTitle (Part ${idx + 1})",
+                                "${cleanTitle}.part${idx + 1}",
+                                fId,
+                                0L,
+                                0L,
+                                "",
+                                0L
+                            )
                         }
-                        Toast.makeText(this, "Started downloading ${ids.size} parts", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@MainActivity, "Started downloading ${mergedIds.size} parts", Toast.LENGTH_SHORT).show()
                     } else {
-                        val fileId = streamUrl.substringAfter("/file/").substringBefore("/").substringBefore("?").toIntOrNull()
-                        if (fileId != null) {
-                            DownloadManager.startDownload(this@MainActivity, title, title, fileId, 0L, 0L, "", 0L)
-                            Toast.makeText(this, "Started download", Toast.LENGTH_SHORT).show()
+                        val fileId = PlayerHelper.extractFileIdFromUrl(streamUrl)
+                        if (fileId != null && fileId != 0) {
+                            DownloadManager.startDownload(this@MainActivity, cleanTitle, cleanTitle, fileId, 0L, 0L, "", 0L)
+                            Toast.makeText(this@MainActivity, "Started download", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(this@MainActivity, "Could not resolve downloadable file", Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
-                .setNeutralButton("Try Playing Anyway") { _, _ ->
+            }
+            rootCard.addView(downloadBtn)
+
+            // Secondary row: Cancel + Play Anyway
+            val secondaryRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
+
+            val cancelBtn = TextView(this).apply {
+                text = "Cancel"
+                textSize = 13f
+                gravity = android.view.Gravity.CENTER
+                setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL))
+                setTextColor(Color.parseColor(UITheme.TEXT_SECONDARY))
+                background = UITheme.createRippleCardShape(this@MainActivity, UITheme.CARD, 12, UITheme.STROKE_COLOR)
+                setPadding(dp(12), dp(11), dp(12), dp(11))
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    rightMargin = dp(6)
+                }
+                setOnClickListener { dialog?.dismiss() }
+            }
+
+            val playAnywayBtn = TextView(this).apply {
+                text = "Play Anyway"
+                textSize = 13f
+                gravity = android.view.Gravity.CENTER
+                setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL))
+                setTextColor(Color.parseColor("#E5E7EB"))
+                background = UITheme.createRippleCardShape(this@MainActivity, "#1E222E", 12, "#384152")
+                setPadding(dp(12), dp(11), dp(12), dp(11))
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    leftMargin = dp(6)
+                }
+                setOnClickListener {
+                    dialog?.dismiss()
                     val prefPlayer = getSharedPreferences("teleflix_preferences", android.content.Context.MODE_PRIVATE)
                         .getString("default_player", "ask") ?: "ask"
                     if (prefPlayer == "ask") {
@@ -4665,8 +4916,27 @@ class MainActivity : AppCompatActivity() {
                         openStreamInPlayer(prefPlayer, streamUrl, title, resumeMs, mediaId)
                     }
                 }
-                .setNegativeButton("Cancel", null)
-                .show()
+            }
+
+            secondaryRow.addView(cancelBtn)
+            secondaryRow.addView(playAnywayBtn)
+            rootCard.addView(secondaryRow)
+
+            val scrollWrapper = ScrollView(this).apply {
+                isVerticalScrollBarEnabled = false
+                addView(rootCard)
+            }
+
+            dialog = AlertDialog.Builder(this)
+                .setView(scrollWrapper)
+                .setCancelable(true)
+                .create()
+            dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            dialog.show()
+
+            val dm = resources.displayMetrics
+            val maxW = if (UITheme.isLandscape(this)) minOf((dm.widthPixels * 0.62f).toInt(), dp(480)) else minOf((dm.widthPixels * 0.90f).toInt(), dp(400))
+            dialog.window?.setLayout(maxW, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
     }
 
@@ -4788,12 +5058,25 @@ class MainActivity : AppCompatActivity() {
             "$base.mkv"
         } else cleanDisplayTitle
 
+        val safePlayUri: Uri = if (streamUrl.startsWith("/") || streamUrl.startsWith("file://")) {
+            val localFile = java.io.File(streamUrl.removePrefix("file://"))
+            try {
+                androidx.core.content.FileProvider.getUriForFile(this, "${packageName}.fileprovider", localFile)
+            } catch (_: Exception) {
+                Uri.parse(streamUrl)
+            }
+        } else {
+            Uri.parse(streamUrl)
+        }
+        val grantReadFlag = if (safePlayUri.scheme?.lowercase(java.util.Locale.US) == "content") Intent.FLAG_GRANT_READ_URI_PERMISSION else 0
+
         val baseIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(Uri.parse(streamUrl), mimeType)
+            setDataAndType(safePlayUri, mimeType)
+            if (grantReadFlag != 0) addFlags(grantReadFlag)
             putExtra("title", videoSafeTitle)
             putExtra("filename", videoSafeTitle)
-            putExtra("uri", streamUrl)
-            putExtra("url", streamUrl)
+            putExtra("uri", safePlayUri.toString())
+            putExtra("url", safePlayUri.toString())
             putExtra("org.videolan.vlc.player.ForceVideo", true)
             putExtra("ForceVideo", true)
             putExtra("return_result", true)
@@ -4902,7 +5185,6 @@ class MainActivity : AppCompatActivity() {
                     try {
                         val intent = Intent(baseIntent).apply {
                             setClassName(pkg, cls)
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
                         playerLauncher.launch(intent)
                         launched = true
@@ -4911,8 +5193,7 @@ class MainActivity : AppCompatActivity() {
                     try {
                         val intent = Intent(baseIntent).apply {
                             setClassName(pkg, cls)
-                            setDataAndType(Uri.parse(streamUrl), "video/*")
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            setDataAndType(safePlayUri, "video/*")
                         }
                         playerLauncher.launch(intent)
                         launched = true
@@ -4924,7 +5205,6 @@ class MainActivity : AppCompatActivity() {
                         try {
                             val intent = Intent(baseIntent).apply {
                                 setPackage(pkg)
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }
                             playerLauncher.launch(intent)
                             launched = true
@@ -4933,8 +5213,7 @@ class MainActivity : AppCompatActivity() {
                         try {
                             val intent = Intent(baseIntent).apply {
                                 setPackage(pkg)
-                                setDataAndType(Uri.parse(streamUrl), "video/*")
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                setDataAndType(safePlayUri, "video/*")
                             }
                             playerLauncher.launch(intent)
                             launched = true
@@ -4945,7 +5224,7 @@ class MainActivity : AppCompatActivity() {
                 if (!launched) {
                     try {
                         val resolveInfo = packageManager.queryIntentActivities(
-                            Intent(Intent.ACTION_VIEW).apply { setDataAndType(Uri.parse(streamUrl), "video/*") },
+                            Intent(Intent.ACTION_VIEW).apply { setDataAndType(safePlayUri, "video/*") },
                             0
                         )
                         val mpvMatch = resolveInfo.firstOrNull { 
@@ -4956,8 +5235,7 @@ class MainActivity : AppCompatActivity() {
                         if (mpvMatch != null) {
                             val intent = Intent(baseIntent).apply {
                                 setClassName(mpvMatch.activityInfo.packageName, mpvMatch.activityInfo.name)
-                                setDataAndType(Uri.parse(streamUrl), "video/*")
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                setDataAndType(safePlayUri, "video/*")
                             }
                             playerLauncher.launch(intent)
                             launched = true
@@ -5018,7 +5296,6 @@ class MainActivity : AppCompatActivity() {
                     try {
                         val intent = Intent(baseIntent).apply {
                             setClassName(pkg, cls)
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
                         playerLauncher.launch(intent)
                         launched = true
@@ -5027,8 +5304,7 @@ class MainActivity : AppCompatActivity() {
                     try {
                         val intent = Intent(baseIntent).apply {
                             setClassName(pkg, cls)
-                            setDataAndType(Uri.parse(streamUrl), "video/*")
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            setDataAndType(safePlayUri, "video/*")
                         }
                         playerLauncher.launch(intent)
                         launched = true
@@ -5040,7 +5316,6 @@ class MainActivity : AppCompatActivity() {
                         try {
                             val intent = Intent(baseIntent).apply {
                                 setPackage(pkg)
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }
                             playerLauncher.launch(intent)
                             launched = true
@@ -5049,8 +5324,7 @@ class MainActivity : AppCompatActivity() {
                         try {
                             val intent = Intent(baseIntent).apply {
                                 setPackage(pkg)
-                                setDataAndType(Uri.parse(streamUrl), "video/*")
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                setDataAndType(safePlayUri, "video/*")
                             }
                             playerLauncher.launch(intent)
                             launched = true
@@ -5061,7 +5335,7 @@ class MainActivity : AppCompatActivity() {
                 if (!launched) {
                     try {
                         val resolveInfo = packageManager.queryIntentActivities(
-                            Intent(Intent.ACTION_VIEW).apply { setDataAndType(Uri.parse(streamUrl), "video/*") },
+                            Intent(Intent.ACTION_VIEW).apply { setDataAndType(safePlayUri, "video/*") },
                             0
                         )
                         val mpvMatch = resolveInfo.firstOrNull { 
@@ -5072,8 +5346,7 @@ class MainActivity : AppCompatActivity() {
                         if (mpvMatch != null) {
                             val intent = Intent(baseIntent).apply {
                                 setClassName(mpvMatch.activityInfo.packageName, mpvMatch.activityInfo.name)
-                                setDataAndType(Uri.parse(streamUrl), "video/*")
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                setDataAndType(safePlayUri, "video/*")
                             }
                             playerLauncher.launch(intent)
                             launched = true
@@ -5537,6 +5810,10 @@ class MainActivity : AppCompatActivity() {
                             val titlePrefs = getSharedPreferences("TeleflixResume", android.content.Context.MODE_PRIVATE).edit()
                             for (gf in item.groupedFiles) {
                                 resumePrefs.remove(gf.streamUrl)
+                                resumePrefs.remove("id_${gf.id}")
+                                resumePrefs.remove(gf.id)
+                                resumePrefs.remove("dur_id_${gf.id}")
+                                resumePrefs.remove("dur_${gf.id}")
                                 titlePrefs.remove("resume_${gf.title}")
                             }
                             resumePrefs.apply()
@@ -5544,7 +5821,13 @@ class MainActivity : AppCompatActivity() {
                         } else {
                             currentList.removeAll { it.id == item.id }
                             getSharedPreferences("teleflix_resume_points", android.content.Context.MODE_PRIVATE)
-                                .edit().remove(item.streamUrl).apply()
+                                .edit()
+                                .remove(item.streamUrl)
+                                .remove("id_${item.id}")
+                                .remove(item.id)
+                                .remove("dur_id_${item.id}")
+                                .remove("dur_${item.id}")
+                                .apply()
                             getSharedPreferences("TeleflixResume", android.content.Context.MODE_PRIVATE)
                                 .edit().remove("resume_${item.title}").apply()
                         }
@@ -5560,6 +5843,7 @@ class MainActivity : AppCompatActivity() {
                                 put("type", m.type)
                                 put("streamUrl", m.streamUrl)
                                 put("originalFileName", m.originalFileName)
+                                put("fileSize", m.fileSize)
                             }
                             jsonArray.put(obj)
                         }
@@ -6136,8 +6420,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onBackPressed() {
         if (currentOpenTopicId > 0 && currentOpenChannelId != null) {
-            val title = if (categoryLabel.text.toString().contains("Topic: ")) categoryLabel.text.toString().substringAfter("Topic: ") else currentOpenChannelId ?: "Channel"
-            loadTelegramChannelMedia(currentOpenChannelId!!, title)
+            val chTitle = currentOpenChannelTitle.ifBlank { currentOpenChannelId ?: "Channel" }
+            loadTelegramChannelMedia(currentOpenChannelId!!, chTitle)
             return
         }
         if (currentOpenChannelId != null) {
@@ -6170,6 +6454,7 @@ class MainActivity : AppCompatActivity() {
         val isLandscape = newConfig.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
         (recyclerView.layoutManager as? GridLayoutManager)?.spanCount = if (isLandscape) 12 else 6
         recyclerView.recycledViewPool.clear()
+        mediaAdapter?.clearSharedViewPool()
         applyOrientationLayout(isLandscape)
         mediaAdapter?.notifyDataSetChanged()
     }
@@ -6259,10 +6544,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        downloadsObserveJob?.cancel()
         if (isFinishing) {
             TeleflixLogger.clearLogsOnExit()
             if (!DownloadManager.hasActiveDownloads()) {
-                try { TelegramClient.clearMediaCacheSync(this) } catch (_: Exception) {}
+                try { TelegramClient.clearMediaCache(applicationContext) } catch (_: Exception) {}
             }
         }
         super.onDestroy()
@@ -6855,14 +7141,13 @@ class MainActivity : AppCompatActivity() {
 
         downloadsObserveJob?.cancel()
         downloadsObserveJob = CoroutineScope(Dispatchers.Main).launch {
-            DownloadManager.downloadsFlow.collect { downloads ->
-                val activeDownloads = downloads.filter { it.status != DownloadStatus.COMPLETED }
+            DownloadManager.downloadsFlow.collect { activeDownloads ->
                 itemsListLayout.removeAllViews()
                 if (activeDownloads.isEmpty()) {
-                    summaryText.text = "📥 0 Active Downloads"
+                    summaryText.text = "📥 0 Downloads"
                     clearAllBtn.visibility = android.view.View.GONE
                     val emptyView = TextView(context).apply {
-                        text = "No active or paused downloads.\nTap 📥 on any movie card to start downloading!"
+                        text = "No downloads yet.\nTap 📥 on any movie card to start downloading!"
                         UITheme.applyMetadataStyle(this)
                         gravity = android.view.Gravity.CENTER
                         setPadding(0, dp(50), 0, dp(50))
@@ -6870,7 +7155,8 @@ class MainActivity : AppCompatActivity() {
                     itemsListLayout.addView(emptyView)
                 } else {
                     val activeCount = activeDownloads.count { it.status == DownloadStatus.DOWNLOADING }
-                    summaryText.text = "📥 $activeCount/${activeDownloads.size} Active/Paused Downloads"
+                    val completedCount = activeDownloads.count { it.status == DownloadStatus.COMPLETED }
+                    summaryText.text = "📥 $activeCount Active • $completedCount Completed (${activeDownloads.size} Total)"
                     clearAllBtn.visibility = android.view.View.VISIBLE
 
                     for (item in activeDownloads) {

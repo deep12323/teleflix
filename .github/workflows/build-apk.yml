@@ -12,7 +12,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
 
     steps:
       - name: Checkout Code
@@ -35,8 +35,12 @@ jobs:
         id: app_version
         run: |
           VERSION=$(grep 'versionName = ' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-          echo "version=${VERSION}" >> $GITHUB_OUTPUT
-          echo "tag=v${VERSION}" >> $GITHUB_OUTPUT
+          if [ -z "$VERSION" ]; then
+            echo "ERROR: Could not extract versionName from app/build.gradle.kts" >&2
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
           echo "Extracted App Version: ${VERSION}"
 
       - name: Decode Signing Keystore
@@ -60,14 +64,22 @@ jobs:
         run: rm -f app/teleflix.keystore
 
       - name: Rename and Package APKs
+        env:
+          VERSION: ${{ steps.app_version.outputs.version }}
         run: |
           cd app/build/outputs/apk/release/
-          VERSION="${{ steps.app_version.outputs.version }}"
+          found=0
           for f in app-*-release.apk; do
             [ -f "$f" ] || continue
+            found=1
             arch=$(echo "$f" | sed -e 's/app-//' -e 's/-release.apk//')
             mv "$f" "Teleflix-v${VERSION}-${arch}.apk"
           done
+          if [ "$found" -eq 0 ]; then
+            echo "ERROR: No signed release APKs found (check signing secrets)." >&2
+            ls -la
+            exit 1
+          fi
           if [ -f "Teleflix-v${VERSION}-universal.apk" ]; then
             cp "Teleflix-v${VERSION}-universal.apk" "Teleflix-v${VERSION}.apk"
           fi
@@ -84,72 +96,81 @@ jobs:
 
       - name: Get Short SHA
         id: slug
-        run: echo "sha=$(echo ${{ github.sha }} | cut -c1-7)" >> $GITHUB_OUTPUT
+        env:
+          FULL_SHA: ${{ github.sha }}
+        run: echo "sha=${FULL_SHA:0:7}" >> "$GITHUB_OUTPUT"
 
       - name: Prepare Release Notes
         id: notes
+        env:
+          VERSION: ${{ steps.app_version.outputs.version }}
         run: |
           cd app/build/outputs/apk/release/
           CHECKSUM_TABLE="| Architecture | APK File | Size | SHA-256 Checksum |"$'\n'"| :--- | :--- | :--- | :--- |"
           for f in *.apk; do
             [ -f "$f" ] || continue
             sum=$(sha256sum "$f" | awk '{print $1}')
-            size=$(ls -lh "$f" | awk '{print $5}')
+            size=$(stat -c%s "$f" | numfmt --to=iec-i --suffix=B)
             case "$f" in
               *"arm64-v8a"*) desc="**ARM64** (Modern Phones & Tablets)";;
               *"armeabi-v7a"*) desc="**ARMv7** (Older 32-bit Phones & TVs)";;
               *"x86_64"*) desc="**x86_64** (64-bit Emulators & PCs)";;
               *"x86"*) desc="**x86** (32-bit Emulators)";;
               *"universal"*) desc="**Universal** (All-in-one bundle)";;
-              "Teleflix-v${{ steps.app_version.outputs.version }}.apk") desc="**Recommended** (Universal Package)";;
+              "Teleflix-v${VERSION}.apk") desc="**Recommended** (Universal Package)";;
               *) desc="Teleflix APK";;
             esac
             CHECKSUM_TABLE="$CHECKSUM_TABLE"$'\n'"| $desc | \`$f\` | $size | \`$sum\` |"
           done
 
-          # Export multiline output to GITHUB_OUTPUT
-          echo "checksum_table<<EOF" >> $GITHUB_OUTPUT
-          echo "$CHECKSUM_TABLE" >> $GITHUB_OUTPUT
-          echo "EOF" >> $GITHUB_OUTPUT
+          DELIM="EOF_$(date +%s%N)"
+          echo "checksum_table<<${DELIM}" >> "$GITHUB_OUTPUT"
+          echo "$CHECKSUM_TABLE" >> "$GITHUB_OUTPUT"
+          echo "${DELIM}" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: build
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Release APK Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: Teleflix-Release-APKs
+          path: release-assets
+
+      - name: Extract Version & Metadata
+        id: meta
+        run: |
+          UNIVERSAL=$(ls release-assets/Teleflix-v*-universal.apk | head -n1)
+          VERSION=$(basename "$UNIVERSAL" | sed -E 's/^Teleflix-v(.+)-universal\.apk$/\1/')
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "sha=${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release with Multi-Arch APKs
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.app_version.outputs.tag }}
-          name: "Teleflix v${{ steps.app_version.outputs.version }}"
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "Teleflix v${{ steps.meta.outputs.version }}"
           body: |
-            ## 📱 Teleflix v${{ steps.app_version.outputs.version }} - Production Release (Multi-Architecture)
+            ## 📱 Teleflix v${{ steps.meta.outputs.version }} - Production Release (Multi-Architecture)
 
-            **Commit:** `${{ steps.slug.outputs.sha }}`
+            **Commit:** `${{ steps.meta.outputs.sha }}`
             **Branch:** `master`
 
-            ### 🚀 Architecture-Specific Downloads & Checksums
-            ${{ steps.notes.outputs.checksum_table }}
-
             ### 💡 Which APK should I install?
-            - **`Teleflix-v${{ steps.app_version.outputs.version }}.apk`**: Recommended universal bundle compatible with any Android device (~41 MB).
-            - **`Teleflix-v${{ steps.app_version.outputs.version }}-arm64-v8a.apk`**: Recommended for almost all modern Android phones & tablets (~15 MB).
-            - **`Teleflix-v${{ steps.app_version.outputs.version }}-armeabi-v7a.apk`**: For older 32-bit devices and Android TV boxes (~13 MB).
-            - **`Teleflix-v${{ steps.app_version.outputs.version }}-x86_64.apk` / `Teleflix-v${{ steps.app_version.outputs.version }}-x86.apk`**: For Android emulators & Chromebooks (~14 MB).
+            - **`Teleflix-v${{ steps.meta.outputs.version }}.apk`**: Recommended universal bundle compatible with any Android device.
+            - **`Teleflix-v${{ steps.meta.outputs.version }}-arm64-v8a.apk`**: Recommended for almost all modern Android phones & tablets.
+            - **`Teleflix-v${{ steps.meta.outputs.version }}-armeabi-v7a.apk`**: For older 32-bit devices and Android TV boxes.
+            - **`Teleflix-v${{ steps.meta.outputs.version }}-x86_64.apk` / `Teleflix-v${{ steps.meta.outputs.version }}-x86.apk`**: For Android emulators & Chromebooks.
 
-            ### Key Features
-            - **Landscape Mode Optimization (v1.0.44):** Compact single-row top bar with inline search in landscape, multi-column channel & media grids, cinematic landscape hero billboard & shelves, two-pane media details layout (info/storyline + episodes/streams), centered settings layout, responsive multi-column dialogs, and seamless rotation state preservation (`configChanges`) across all screens
-            - **Fixed TDLib Native Library dlopen Crash (v1.0.43):** Restored standalone self-contained TDLib engine with statically linked OpenSSL and C++ runtime across all ABIs, permanently fixing the 'library libsslx.so not found' dlopen error on launch
-            - **Auto-Close on Task Removed:** Background streaming engine service and persistent notification automatically dismiss and terminate cleanly when the app is swiped away from Recent Apps, while preserving active background file downloads
-            - **Search Screen Direct Downloads:** Fixed search download action to directly trigger background multi-part and single-stream downloads with full notification progress
-            - **Restored v1.0.6 Rock-Solid Streaming & Service Engine:** Full restoration of proven v1.0.6 streaming proxy and background service lifecycle, permanently resolving the issue where subsequent movies failed to play after player disconnect
-            - **Zero TDLib Network Suspension:** Telegram MTProto connection remains continuously active and ready, eliminating connection drops, 30s timeouts, and offline stalls when switching between items or returning from external players
-            - **Multi-Track Concurrent Seeking (Capacity 3):** Preserved concurrent stream handling up to 3 parallel tracks without mutual cancellation or ping-pong abort loops during rapid scrubbing
-            - **Ultra-Small Multi-Architecture Release APKs:** ProGuard/R8 code minification, aggressive resource shrinking, and per-ABI splits delivering ultra-compact APKs (~11-12 MB) saving up to 70% download size
-            - **Dual-Mode Catalogs:** Switch seamlessly between Cinemeta movies/series & Monitored Telegram Channels
-            - **Live Video Thumbnails & Posters:** Widescreen 16:9 thumbnails for video items & real Telegram chat titles
-            - **Real-Time Split & ZIP Archive Streaming:** Automatic grouping of split archives (`.001/.002`, `.part1`, `.zip`) with on-the-fly streaming directly from Telegram cloud
-            - **Parallel Downloading:** Multi-task concurrent downloads with automatic split-part pre-fetching
-            - **Built-in & External Player Integration:** Smooth playback in ExoPlayer, VLC, MX Player, and MPV
+            See `sha256_checksums.txt` in the release assets for SHA-256 checksums of every APK.
           files: |
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/apk/release/sha256_checksums.txt
+            release-assets/*.apk
+            release-assets/sha256_checksums.txt
           draft: false
           prerelease: false
           make_latest: true

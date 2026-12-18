@@ -53,9 +53,8 @@ object PlayerHelper {
                 list.add(jsonArray.getJSONObject(i))
             }
             list.removeAll {
-                it.optString("id") == item.id ||
-                it.optString("streamUrl") == item.streamUrl ||
-                it.optString("title") == item.title
+                (item.id.isNotBlank() && it.optString("id") == item.id) ||
+                (item.streamUrl.isNotBlank() && it.optString("streamUrl") == item.streamUrl)
             }
             val newObj = org.json.JSONObject().apply {
                 put("id", item.id)
@@ -67,6 +66,7 @@ object PlayerHelper {
                 put("type", item.type)
                 put("streamUrl", item.streamUrl)
                 put("originalFileName", item.originalFileName)
+                put("fileSize", item.fileSize)
                 put("timestamp", System.currentTimeMillis())
             }
             list.add(0, newObj)
@@ -298,9 +298,14 @@ object PlayerHelper {
             "$base.mkv"
         } else cleanDisplayTitle
 
+        val parsedUri = Uri.parse(streamUrl)
+        val scheme = parsedUri.scheme?.lowercase(java.util.Locale.US) ?: ""
         val baseIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(Uri.parse(streamUrl), mimeType)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            setDataAndType(parsedUri, mimeType)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (scheme == "content") {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
             putExtra("title", videoSafeTitle)
             putExtra("filename", videoSafeTitle)
             putExtra("uri", streamUrl)
@@ -661,16 +666,20 @@ object PlayerHelper {
         val minutes = (totalSeconds / 60) % 60
         val hours = totalSeconds / 3600
         return if (hours > 0) {
-            String.format("%d:%02d:%02d", hours, minutes, seconds)
+            String.format(java.util.Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
         } else {
-            String.format("%02d:%02d", minutes, seconds)
+            String.format(java.util.Locale.US, "%02d:%02d", minutes, seconds)
         }
     }
 
+    private val PART_WORD_REGEX = Regex("""[\._\s-]*(?:part|pt|cd)[\._\s-]*(\d{1,4})""", RegexOption.IGNORE_CASE)
+    private val PAREN_PART_REGEX = Regex("""\((?:part|pt)?\s*(?!19\d{2}\)|20\d{2}\))(\d{1,4})\)""", RegexOption.IGNORE_CASE)
+    private val NUMERIC_SUFFIX_REGEX = Regex("""\.(\d{1,4})$""")
+
     fun extractPartNumber(name: String): Int {
-        val partMatch = Regex("""[\._\s-]*(?:part|pt|cd)[\._\s-]*(\d{1,4})""", RegexOption.IGNORE_CASE).find(name)
-            ?: Regex("""\((?:part|pt)?\s*(\d{1,4})\)""", RegexOption.IGNORE_CASE).find(name)
-            ?: Regex("""\.\d{1,4}$""").find(name)
+        val partMatch = PART_WORD_REGEX.find(name)
+            ?: PAREN_PART_REGEX.find(name)
+            ?: NUMERIC_SUFFIX_REGEX.find(name)
         return partMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
     }
 
@@ -747,7 +756,9 @@ object PlayerHelper {
                 dialog?.dismiss()
                 val activeParts = if (reverseOrder) finalParts.reversed() else finalParts
                 val combinedMediaId = if (mediaId.startsWith("group_")) mediaId else "group_${activeParts.firstOrNull()?.chatId ?: 0}_$cleanTitle"
-                TelegramRepository.groupPartsCache[combinedMediaId] = activeParts
+                if (!reverseOrder) {
+                    TelegramRepository.groupPartsCache[combinedMediaId] = activeParts
+                }
                 for (p in activeParts) {
                     val pId = "${p.chatId}_${p.messageId}"
                     val pName = p.fileName.ifBlank { "Part ${p.fileId}" }
@@ -775,6 +786,7 @@ object PlayerHelper {
                     val groupMsgs = activeParts.map { it.messageId }
                     val urlToPlay = TelegramRepository.getMergedStreamUrl(freshIds, cleanTitle, partSizes, groupChats, groupMsgs)
                     val freshUrl = TelegramStreamingProxy.refreshUrl(urlToPlay)
+                    if (activity.isFinishing || activity.isDestroyed) return@launch
                     checkResumeAndSelectPlayer(
                         activity,
                         freshUrl,
@@ -1072,12 +1084,13 @@ object PlayerHelper {
             isClickable = true
             setOnClickListener {
                 dialog?.dismiss()
-                finalParts.forEachIndexed { idx, part ->
+                val activeParts = if (reverseOrder) finalParts.reversed() else finalParts
+                activeParts.forEachIndexed { idx, part ->
                     val partTitle = "${cleanTitle} (Part ${idx + 1})"
                     val fileName = DownloadManager.sanitizeFileName(part.fileName.ifBlank { "${cleanTitle}_part${idx + 1}" })
                     DownloadManager.startDownload(activity, partTitle, fileName, part.fileId, part.chatId, part.messageId, posterUrl, part.fileSize)
                 }
-                Toast.makeText(activity, "Started downloading ${finalParts.size} separate parts 📥", Toast.LENGTH_SHORT).show()
+                Toast.makeText(activity, "Started downloading ${activeParts.size} separate parts 📥", Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -1240,8 +1253,8 @@ object PlayerHelper {
                     parts.any { TelegramRepository.isZipArchiveFilename(it.fileName) }
         val isSplit = item.id.startsWith("group_") || item.type == "history_group" || parts.size > 1
 
-        // Multi-part split video files: show popup to combine or download separate parts
-        if (!isZip && isSplit) {
+        // Multi-part split video/archive files: show popup to combine or download separate parts
+        if (isSplit) {
             if (parts.isNotEmpty()) {
                 showGroupDownloadOptionsDialog(activity, item.id, originalName, originalName, item.posterUrl, parts, isZip)
                 return
@@ -1256,6 +1269,7 @@ object PlayerHelper {
                         val mediaMessages = withContext(Dispatchers.IO) {
                             TelegramRepository.fetchChannelMedia(chatId.toString(), limit = 200).first
                         }
+                        if (activity.isFinishing || activity.isDestroyed) return@launch
                         val groupedItems = TelegramRepository.groupAndPreserveOrder(mediaMessages)
                         val matchGroup = groupedItems.filterIsInstance<DisplayItem.Group>()
                             .find { it.group.baseName.equals(baseName, ignoreCase = true) || it.group.baseName.equals(originalName, ignoreCase = true) || it.group.parts.any { p -> item.streamUrl.contains(p.fileId.toString()) } }
@@ -1265,11 +1279,10 @@ object PlayerHelper {
                             showGroupDownloadOptionsDialog(activity, item.id, originalName, originalName, item.posterUrl, resolvedParts, isZip)
                         } else {
                             val fileId = extractFileIdFromUrl(item.streamUrl)
-                            val messageId = cleanId.substringAfter("_").toLongOrNull() ?: 0L
                             if (fileId != null && fileId != 0) {
                                 val singlePart = listOf(
                                     TelegramVideoMessage(
-                                        messageId = messageId,
+                                        messageId = 0L,
                                         chatId = chatId,
                                         fileName = originalName,
                                         fileSize = if (item.fileSize > 0) item.fileSize else extractSizeFromUrl(item.streamUrl),
@@ -1280,6 +1293,8 @@ object PlayerHelper {
                                     )
                                 )
                                 showGroupDownloadOptionsDialog(activity, item.id, originalName, originalName, item.posterUrl, singlePart, isZip)
+                            } else {
+                                Toast.makeText(activity, "Could not resolve download parts for '$originalName'", Toast.LENGTH_SHORT).show()
                             }
                         }
                     }

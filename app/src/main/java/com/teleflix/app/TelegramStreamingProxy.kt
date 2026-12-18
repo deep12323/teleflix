@@ -321,9 +321,9 @@ object TelegramStreamingProxy {
     fun start() {
         if (serverSocket != null) return
         port = findFreePort()
-        serverSocket = ServerSocket(port)
+        serverSocket = ServerSocket(port, 50, java.net.InetAddress.getByName("127.0.0.1"))
         running = true
-        Log.d(TAG, "Streaming proxy starting on port $port")
+        Log.d(TAG, "Streaming proxy starting on 127.0.0.1:$port")
 
         thread(name = "TelegramProxyListener") {
             while (running) {
@@ -381,9 +381,6 @@ object TelegramStreamingProxy {
                 val output = socket.getOutputStream()
                 val response = "HTTP/1.1 200 OK\r\n" +
                         "Allow: GET, HEAD, OPTIONS\r\n" +
-                        "Access-Control-Allow-Origin: *\r\n" +
-                        "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n" +
-                        "Access-Control-Allow-Headers: Range, Content-Type\r\n" +
                         "Accept-Ranges: bytes\r\n" +
                         "Content-Length: 0\r\n" +
                         "Connection: close\r\n\r\n"
@@ -429,10 +426,8 @@ object TelegramStreamingProxy {
 
                 if (isSplitPart && reqChatId != 0L && reqMessageId != 0L) {
                     val mediaMessages = runCatching {
-                        kotlinx.coroutines.runBlocking(Dispatchers.IO) {
-                            kotlinx.coroutines.withTimeoutOrNull(4000L) {
-                                TelegramRepository.fetchChannelMediaAroundMessage(reqChatId.toString(), targetMsgId = reqMessageId, limit = 100).first
-                            }
+                        withTimeoutOrNull(4000L) {
+                            TelegramRepository.fetchChannelMediaAroundMessage(reqChatId.toString(), targetMsgId = reqMessageId, limit = 100).first
                         }
                     }.getOrNull()
                     if (mediaMessages != null) {
@@ -541,7 +536,6 @@ object TelegramStreamingProxy {
                 val headers = "HTTP/1.1 200 OK\r\n" +
                         "Content-Type: application/vnd.apple.mpegurl\r\n" +
                         "Content-Length: ${body.size}\r\n" +
-                        "Access-Control-Allow-Origin: *\r\n" +
                         "Connection: close\r\n\r\n"
 
                 output.write(headers.toByteArray())
@@ -563,10 +557,8 @@ object TelegramStreamingProxy {
 
                 if (isSplitPart && reqChatId != 0L && reqMessageId != 0L) {
                     val mediaMessages = runCatching {
-                        kotlinx.coroutines.runBlocking(Dispatchers.IO) {
-                            kotlinx.coroutines.withTimeoutOrNull(4000L) {
-                                TelegramRepository.fetchChannelMediaAroundMessage(reqChatId.toString(), targetMsgId = reqMessageId, limit = 100).first
-                            }
+                        withTimeoutOrNull(4000L) {
+                            TelegramRepository.fetchChannelMediaAroundMessage(reqChatId.toString(), targetMsgId = reqMessageId, limit = 100).first
                         }
                     }.getOrNull()
                     if (mediaMessages != null) {
@@ -631,7 +623,7 @@ object TelegramStreamingProxy {
                 }
             }
 
-            TeleflixLogger.log(TAG, "HTTP $method $path | Range: ${rangeHeader ?: "full"}")
+            TeleflixLogger.log(TAG, "HTTP $method ${path.substringBefore("?")} | Range: ${rangeHeader ?: "full"}")
 
             if (isThumbnail) {
                 serveThumbnail(fileId, output, isHead)
@@ -2053,7 +2045,7 @@ object TelegramStreamingProxy {
     }
 
     private fun findFreePort(): Int {
-        ServerSocket(0).use { return it.localPort }
+        ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1")).use { return it.localPort }
     }
 
     private fun isCacheEnabled(): Boolean {
