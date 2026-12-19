@@ -70,10 +70,15 @@ object DownloadManager {
             if (!jsonStr.isNullOrBlank()) {
                 try {
                     val array = JSONArray(jsonStr)
+                    var purgedCompleted = false
                     for (i in 0 until array.length()) {
                         val obj = array.getJSONObject(i)
                         val statusStr = obj.optString("status", DownloadStatus.QUEUED.name)
                         val status = runCatching { DownloadStatus.valueOf(statusStr) }.getOrDefault(DownloadStatus.QUEUED)
+                        if (status == DownloadStatus.COMPLETED) {
+                            purgedCompleted = true
+                            continue
+                        }
                         
                         val isMultiPart = obj.optBoolean("isMultiPart", false)
                         val partFileIds = mutableListOf<Int>()
@@ -130,6 +135,9 @@ object DownloadManager {
                             currentPartIndex = obj.optInt("currentPartIndex", 0)
                         )
                         downloadsMap[item.id] = item
+                    }
+                    if (purgedCompleted) {
+                        saveToPrefs(context)
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "Error loading downloads from prefs", e)
@@ -912,13 +920,11 @@ object DownloadManager {
         val snapshotLocalPath: String
         val snapshotPartCount: Int
         val snapshotPartIds: List<Int>
-        val snapshotTotalBytes: Long
         val snapshotTitle: String
         synchronized(downloadsMap) {
             snapshotLocalPath = item.localPath
             snapshotPartCount = item.partFileIds.size
             snapshotPartIds = item.partFileIds.toList()
-            snapshotTotalBytes = item.totalBytes
             snapshotTitle = item.title
         }
         CoroutineScope(Dispatchers.IO).launch {
@@ -952,17 +958,18 @@ object DownloadManager {
                 }
 
                 synchronized(downloadsMap) {
-                    val live = downloadsMap[item.id]
-                    if (live != null) {
-                        live.status = DownloadStatus.COMPLETED
-                        live.downloadedBytes = snapshotTotalBytes
-                        live.speedBytesPerSec = 0L
-                        resetSpeedTracking(live.id)
+                    val removed = downloadsMap.remove(item.id)
+                    if (removed != null) {
+                        resetSpeedTracking(removed.id)
+                        for (i in 0 until snapshotPartCount) {
+                            lastBytesCountMap.remove("${removed.id}_part_$i")
+                            consecutiveFetchFailuresMap.remove("${removed.id}_part_$i")
+                        }
                         saveToPrefs(appContext)
                         updateFlow()
                     }
                 }
-                TeleflixLogger.log(TAG, "Successfully merged all $snapshotPartCount parts and purged TDLib part caches for '$snapshotTitle'")
+                TeleflixLogger.log(TAG, "Successfully merged all $snapshotPartCount parts and purged TDLib part caches for '$snapshotTitle' — auto-removed from download list")
                 processNextQueuedItem(appContext)
             } catch (e: Exception) {
                 Log.e(TAG, "Error merging multipart download: ${e.message}", e)
@@ -1224,6 +1231,7 @@ object DownloadManager {
     fun onFileUpdate(context: Context, file: TdApi.File) {
         val appContext = context.applicationContext
         var pendingCopy: Pair<DownloadItem, String>? = null
+        val completedWithoutCopy = mutableListOf<DownloadItem>()
         synchronized(downloadsMap) {
             var updated = false
             val now = System.currentTimeMillis()
@@ -1279,12 +1287,8 @@ object DownloadManager {
                                     pendingCopy = Pair(item.copy(), tdlibPath)
                                 }
                             } else {
-                                item.status = DownloadStatus.COMPLETED
-                                if (item.totalBytes > 0) item.downloadedBytes = item.totalBytes
-                                item.speedBytesPerSec = 0L
-                                resetSpeedTracking(item.id)
-                                TeleflixLogger.log(TAG, "Download COMPLETED for '${item.title}': downloaded=${item.downloadedBytes}/${item.totalBytes} bytes")
-                                processNextQueuedItem(appContext)
+                                completedWithoutCopy.add(item)
+                                updated = true
                             }
                         } else if (file.local.isDownloadingActive && item.status != DownloadStatus.DOWNLOADING) {
                             item.status = DownloadStatus.DOWNLOADING
@@ -1296,10 +1300,20 @@ object DownloadManager {
                 }
             }
 
+            for (completed in completedWithoutCopy) {
+                downloadsMap.remove(completed.id)
+                resetSpeedTracking(completed.id)
+                TeleflixLogger.log(TAG, "Download COMPLETED for '${completed.title}': downloaded=${completed.downloadedBytes}/${completed.totalBytes} bytes — auto-removed from download list")
+            }
+
             if (updated) {
                 saveToPrefs(appContext)
                 updateFlow()
             }
+        }
+
+        for (completed in completedWithoutCopy) {
+            processNextQueuedItem(appContext)
         }
 
         // Perform multi-GB file copy off the lock and off the Main thread
@@ -1345,20 +1359,20 @@ object DownloadManager {
                     TeleflixLogger.log(TAG, "Failed copying completed download: ${e.message}", isError = true)
                 } finally {
                     if (copySuccess) {
+                        var removed = false
                         synchronized(downloadsMap) {
-                            val live = downloadsMap[snapshot.id]
+                            val live = downloadsMap.remove(snapshot.id)
                             if (live != null) {
-                                live.localPath = cleanedPath
-                                live.status = DownloadStatus.COMPLETED
-                                if (live.totalBytes > 0) live.downloadedBytes = live.totalBytes
-                                live.speedBytesPerSec = 0L
+                                removed = true
                                 resetSpeedTracking(live.id)
                                 saveToPrefs(appContext)
                                 updateFlow()
                             }
                         }
-                        TeleflixLogger.log(TAG, "Download COMPLETED for '${snapshot.title}': downloaded=${snapshot.totalBytes}/${snapshot.totalBytes} bytes")
-                        processNextQueuedItem(appContext)
+                        if (removed) {
+                            TeleflixLogger.log(TAG, "Download COMPLETED for '${snapshot.title}': downloaded=${snapshot.totalBytes}/${snapshot.totalBytes} bytes — auto-removed from download list")
+                            processNextQueuedItem(appContext)
+                        }
                     }
                     finalizingIds.remove(snapshot.id)
                 }

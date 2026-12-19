@@ -7144,10 +7144,10 @@ class MainActivity : AppCompatActivity() {
             DownloadManager.downloadsFlow.collect { activeDownloads ->
                 itemsListLayout.removeAllViews()
                 if (activeDownloads.isEmpty()) {
-                    summaryText.text = "📥 0 Downloads"
+                    summaryText.text = "📥 0 Active Downloads"
                     clearAllBtn.visibility = android.view.View.GONE
                     val emptyView = TextView(context).apply {
-                        text = "No downloads yet.\nTap 📥 on any movie card to start downloading!"
+                        text = "No active or paused downloads.\nTap 📥 on any movie card to start downloading!"
                         UITheme.applyMetadataStyle(this)
                         gravity = android.view.Gravity.CENTER
                         setPadding(0, dp(50), 0, dp(50))
@@ -7155,8 +7155,7 @@ class MainActivity : AppCompatActivity() {
                     itemsListLayout.addView(emptyView)
                 } else {
                     val activeCount = activeDownloads.count { it.status == DownloadStatus.DOWNLOADING }
-                    val completedCount = activeDownloads.count { it.status == DownloadStatus.COMPLETED }
-                    summaryText.text = "📥 $activeCount Active • $completedCount Completed (${activeDownloads.size} Total)"
+                    summaryText.text = "📥 $activeCount/${activeDownloads.size} Active/Paused Downloads"
                     clearAllBtn.visibility = android.view.View.VISIBLE
 
                     for (item in activeDownloads) {
