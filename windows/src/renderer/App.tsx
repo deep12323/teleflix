@@ -747,8 +747,33 @@ export default function App() {
               <div className="channel-list">
                 {monitoredChannelList.map((ch) => (
                   <div key={ch.id} className="channel-card" onClick={() => void openChannel(ch)}>
-                    <div style={{ flex: 1 }}>
-                      <div style={{ fontWeight: 700, marginBottom: 2 }}>{ch.title}</div>
+                    {ch.posterUrl ? (
+                      <img
+                        src={ch.posterUrl}
+                        alt={ch.title}
+                        loading="lazy"
+                        style={{ width: 44, height: 44, borderRadius: 12, objectFit: 'cover', flexShrink: 0, background: '#14161c' }}
+                      />
+                    ) : (
+                      <div
+                        style={{
+                          width: 44,
+                          height: 44,
+                          borderRadius: 12,
+                          flexShrink: 0,
+                          background: 'rgba(59, 130, 246, 0.2)',
+                          color: '#93c5fd',
+                          display: 'grid',
+                          placeItems: 'center',
+                          fontWeight: 800,
+                          fontSize: 17
+                        }}
+                      >
+                        {(ch.title || '?').charAt(0).toUpperCase()}
+                      </div>
+                    )}
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontWeight: 700, marginBottom: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ch.title}</div>
                       <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{ch.rating} • {ch.overview}</div>
                     </div>
                     <button
@@ -1580,8 +1605,33 @@ export default function App() {
                       onClick={() => void toggleMonitoredChannel(ch.id)}
                     >
                       <div className={`check-circle ${checked ? 'checked' : ''}`}>{checked ? '✓' : ''}</div>
-                      <div style={{ flex: 1 }}>
-                        <div style={{ fontWeight: 600, fontSize: 13.5 }}>{ch.title}</div>
+                      {ch.posterUrl ? (
+                        <img
+                          src={ch.posterUrl}
+                          alt={ch.title}
+                          loading="lazy"
+                          style={{ width: 38, height: 38, borderRadius: 10, objectFit: 'cover', flexShrink: 0, background: '#14161c' }}
+                        />
+                      ) : (
+                        <div
+                          style={{
+                            width: 38,
+                            height: 38,
+                            borderRadius: 10,
+                            flexShrink: 0,
+                            background: 'rgba(59, 130, 246, 0.2)',
+                            color: '#93c5fd',
+                            display: 'grid',
+                            placeItems: 'center',
+                            fontWeight: 800,
+                            fontSize: 15
+                          }}
+                        >
+                          {(ch.title || '?').charAt(0).toUpperCase()}
+                        </div>
+                      )}
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, fontSize: 13.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ch.title}</div>
                         <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{ch.rating} • {ch.overview}</div>
                       </div>
                     </div>

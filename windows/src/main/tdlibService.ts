@@ -228,7 +228,7 @@ export class TdlibService extends EventEmitter {
     }
   }
 
-  async listChannels(): Promise<MediaItem[]> {
+  async listChannels(thumbnailUrlBuilder?: (fileId: number) => string): Promise<MediaItem[]> {
     if (!this.client || this.status.state !== 'ready') return [];
     const mainIds = await this.loadAllChatsInList('chatListMain');
     const archiveIds = await this.loadAllChatsInList('chatListArchive');
@@ -273,11 +273,14 @@ export class TdlibService extends EventEmitter {
           }
         }
 
+        const photoId = chat.photo?.small?.id || 0;
+        const posterUrl = photoId && thumbnailUrlBuilder ? thumbnailUrlBuilder(photoId) : '';
+
         const badge = isArchived ? `Archived • ${kindLabel}` : kindLabel;
         items.push({
           id: String(chat.id),
           title: chat.title || `Chat ${chat.id}`,
-          posterUrl: '',
+          posterUrl,
           year: isForum ? 'Forum Topics' : isArchived ? 'Archived' : 'Telegram',
           rating: badge,
           overview: `Chat ID: ${chat.id}`,

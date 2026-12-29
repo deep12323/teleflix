@@ -65,7 +65,7 @@ function registerIpc(): void {
   ipcMain.handle('tdlib:cache-size', () => tdlib.getCacheSizeBytes());
   ipcMain.handle('tdlib:clear-cache', (_, clearPosters = true) => tdlib.clearCache(clearPosters));
 
-  ipcMain.handle('telegram:channels', () => tdlib.listChannels());
+  ipcMain.handle('telegram:channels', () => tdlib.listChannels((fileId) => proxy.getThumbnailUrl(fileId)));
   ipcMain.handle('telegram:topics', (_, chatId: number) => tdlib.getForumTopics(chatId));
   ipcMain.handle(
     'telegram:channel-media',
