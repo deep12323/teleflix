@@ -43,6 +43,66 @@ const GENRES = [
   'Thriller'
 ];
 
+function CardThumb({
+  src,
+  alt,
+  className,
+  isAudio,
+  isTelegramMedia
+}: {
+  src: string;
+  alt: string;
+  className: string;
+  isAudio: boolean;
+  isTelegramMedia: boolean;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (src && !failed) {
+    return (
+      <img
+        className={className}
+        src={src}
+        alt={alt}
+        loading="lazy"
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+
+  return (
+    <div
+      className={className}
+      style={{
+        display: 'grid',
+        placeItems: 'center',
+        background: 'linear-gradient(135deg, #1b1f2a 0%, #10131a 100%)',
+        color: '#6b7280'
+      }}
+    >
+      {isAudio ? (
+        <svg width="38" height="38" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z" />
+        </svg>
+      ) : isTelegramMedia ? (
+        <svg width="46" height="46" viewBox="0 0 24 24" fill="#9ca3af" opacity="0.72" aria-hidden="true">
+          <path d="M8 5v14l11-7z" />
+        </svg>
+      ) : (
+        <svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <circle cx="8.5" cy="9.5" r="1.5" />
+          <path d="m21 15-5-5L5 20" />
+        </svg>
+      )}
+    </div>
+  );
+}
+
 export default function App() {
   const [tab, setTab] = useState<Tab>('home');
   const [selectedGenre, setSelectedGenre] = useState<string>('All');
@@ -628,13 +688,16 @@ export default function App() {
           )}
         </div>
 
-        {item.posterUrl ? (
-          <img className={isVideo ? 'thumb-video' : 'thumb-poster'} src={item.posterUrl} alt={item.title} loading="lazy" />
-        ) : (
-          <div className={isVideo ? 'thumb-video' : 'thumb-poster'} style={{ display: 'grid', placeItems: 'center', fontSize: 32, color: '#4b5563' }}>
-            ▶
-          </div>
-        )}
+        <CardThumb
+          src={item.posterUrl}
+          alt={item.title}
+          className={isVideo ? 'thumb-video' : 'thumb-poster'}
+          isAudio={
+            (item.mimeType || '').startsWith('audio/') ||
+            /\.(mp3|flac|aac|ogg|opus|wav|wma|m4a|alac|aiff|ape|wv)$/i.test(item.originalFileName || item.title || '')
+          }
+          isTelegramMedia={item.type === 'telegram_media' || item.type === 'history_group'}
+        />
 
         {item.type === 'telegram_media' && (() => {
           const fname = (item.originalFileName || item.title || '').toLowerCase();
