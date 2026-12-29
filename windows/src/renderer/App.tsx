@@ -571,6 +571,26 @@ export default function App() {
         setPartsPickerItem(item);
         return;
       }
+      if (!isZip && item.id.startsWith('group_') && (!item.parts || item.parts.length <= 1)) {
+        const rest = item.id.slice('group_'.length);
+        const underscoreIdx = rest.indexOf('_');
+        const chatId = underscoreIdx > 0 ? Number(rest.slice(0, underscoreIdx)) : 0;
+        if (chatId && Number.isFinite(chatId)) {
+          setLoading(true);
+          try {
+            const res = await window.teleflix.fetchChannelMedia(chatId, 0, 200, 0, '');
+            const match = res.items.find((x) => x.id === item.id && x.parts && x.parts.length > 1);
+            if (match && match.parts && match.parts.length > 1) {
+              setPartsPickerItem(match);
+              return;
+            }
+          } catch {
+            // Fall through to direct play
+          } finally {
+            setLoading(false);
+          }
+        }
+      }
       if (isZip) {
         const probeId = item.parts?.[0]?.fileId || item.fileId || 0;
         if (probeId > 0) {
@@ -769,11 +789,26 @@ export default function App() {
           <button className={`pill-btn ${tab === 'movies' ? 'active' : ''}`} onClick={() => void loadDiscoveryMode('movies')}>Movies</button>
           <button className={`pill-btn ${tab === 'series' ? 'active' : ''}`} onClick={() => void loadDiscoveryMode('series')}>TV Series</button>
           <button className={`pill-btn ${tab === 'channels' ? 'active' : ''}`} onClick={() => void openChannelsTab()}>Channels</button>
-          <button className={`pill-btn ${tab === 'mylist' ? 'active' : ''}`} onClick={() => { setTab('mylist'); setSelectionMode(false); setSelectedMap({}); }}>My List ({myList.length})</button>
+          <button
+            className={`pill-btn ${tab === 'mylist' ? 'active' : ''}`}
+            onClick={() => {
+              setTab('mylist');
+              setSearchResults(null);
+              setOpenedFromSearch(false);
+              setSeeAllCatalog(null);
+              setSelectionMode(false);
+              setSelectedMap({});
+            }}
+          >
+            My List ({myList.length})
+          </button>
           <button
             className={`pill-btn ${tab === 'history' ? 'active' : ''}`}
             onClick={() => {
               setTab('history');
+              setSearchResults(null);
+              setOpenedFromSearch(false);
+              setSeeAllCatalog(null);
               setSelectionMode(false);
               setSelectedMap({});
               void window.teleflix.getWatchHistory().then(setHistory);
@@ -1190,7 +1225,7 @@ export default function App() {
         )}
 
         {/* My List */}
-        {tab === 'mylist' && (
+        {tab === 'mylist' && searchResults === null && (
           <>
             <div className="subbar">
               <div className="subbar-title">My List ({myList.length})</div>
@@ -1203,13 +1238,13 @@ export default function App() {
             {myList.length === 0 ? (
               <div className="empty-state">Your List is empty. Click ☆ on any card to bookmark it.</div>
             ) : (
-              <div className="poster-grid">{myList.map((i) => renderCard(i, i.type === 'telegram_media'))}</div>
+              <div className="poster-grid">{myList.map((i) => renderCard(i, i.type === 'telegram_media' || i.type === 'history_group'))}</div>
             )}
           </>
         )}
 
         {/* Watch History */}
-        {tab === 'history' && (
+        {tab === 'history' && searchResults === null && (
           <>
             <div className="subbar">
               <div className="subbar-title">Watch History ({history.length})</div>
@@ -1222,7 +1257,7 @@ export default function App() {
             {history.length === 0 ? (
               <div className="empty-state">Watch history is empty.</div>
             ) : (
-              <div className="video-grid">{history.map((i) => renderCard(i, i.type === 'telegram_media'))}</div>
+              <div className="video-grid">{history.map((i) => renderCard(i, i.type === 'telegram_media' || i.type === 'history_group'))}</div>
             )}
           </>
         )}
