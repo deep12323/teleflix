@@ -40,7 +40,6 @@ export function scoreMatch(
 
   let score = 0;
 
-  // Title phrase & token overlap
   if (normFile.includes(normTitle)) {
     score += 55;
   } else {
@@ -48,37 +47,33 @@ export function scoreMatch(
     if (tokens.length === 0) return 0;
     const hits = tokens.filter((t) => normFile.includes(t)).length;
     const ratio = hits / tokens.length;
-    if (ratio < 0.6) return 0;
+    if (ratio < 0.5) return 0;
     score += Math.round(ratio * 45);
   }
 
-  // Year match
   const cleanYear = year?.match(/\b(19|20)\d{2}\b/)?.[0];
   if (cleanYear && normFile.includes(cleanYear)) {
     score += 18;
   }
 
-  // Episode match (for TV series)
   if (season && episode) {
     const s = String(season);
     const s2 = s.padStart(2, '0');
     const e = String(episode);
     const e2 = e.padStart(2, '0');
-    const epRegex = new RegExp(`(?:s0?${s}[\\s._-]*e0?${e}\\b|\\b${s}x0?${e}\\b|s${s2}e${e2})`, 'i');
+    const epRegex = new RegExp(`(?:s0?${s}[\\s._-]*e0?${e}\\b|\\b${s}x0?${e}\\b|s${s2}e${e2}|episode[\\s._-]*0?${e}\\b)`, 'i');
     if (epRegex.test(fileName)) {
       score += 40;
     } else {
-      return 0; // Require episode match when searching a specific episode
+      return 0;
     }
   }
 
-  // Quality bonus
   const q = detectQuality(fileName);
   if (q === '4K UHD') score += 12;
   else if (q === '1080p') score += 10;
   else if (q === '720p') score += 6;
 
-  // Codec/source bonus
   if (/bluray|remux|web-?dl/i.test(fileName)) score += 4;
   if (/hevc|x265|10bit/i.test(fileName)) score += 3;
 
@@ -92,11 +87,14 @@ export function rankStreamMatches(
   season?: number,
   episode?: number
 ): StreamMatch[] {
+  const seen = new Set<string>();
   const results: StreamMatch[] = [];
   for (const c of candidates) {
+    if (seen.has(c.item.id)) continue;
     const name = `${c.item.originalFileName || ''} ${c.item.title} ${c.item.overview || ''}`;
     const score = scoreMatch(name, title, year, season, episode);
-    if (score >= 30) {
+    if (score >= 22) {
+      seen.add(c.item.id);
       results.push({
         item: c.item,
         score,

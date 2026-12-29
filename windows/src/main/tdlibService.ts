@@ -260,17 +260,21 @@ export class TdlibService extends EventEmitter {
         limit: 100
       });
       const topics: AnyTdClient[] = res.topics || [];
-      return topics.map((t) => ({
-        id: `topic_${chatId}_${t.info?.message_thread_id || 0}`,
-        title: t.info?.name || 'Topic',
-        posterUrl: '',
-        year: 'Topic',
-        rating: `${t.unread_count || 0} unread`,
-        overview: `Thread ID: ${t.info?.message_thread_id || 0}`,
-        type: 'topic',
-        chatId,
-        topicId: t.info?.message_thread_id || 0
-      }));
+      this.logger.log('TDLib:Topic', `Loaded ${topics.length} topics for chat=${chatId}`);
+      return topics.map((t) => {
+        const tid = t.info?.forum_topic_id || t.info?.message_thread_id || 0;
+        return {
+          id: `topic_${chatId}_${tid}`,
+          title: t.info?.name || 'Topic',
+          posterUrl: '',
+          year: 'Topic',
+          rating: `${t.unread_count || 0} unread`,
+          overview: `Topic ID: ${tid}`,
+          type: 'topic',
+          chatId,
+          topicId: tid
+        };
+      });
     } catch (err) {
       this.logger.log('TDLib:Topic', `No topics for ${chatId}: ${err instanceof Error ? err.message : String(err)}`);
       return [];
@@ -389,6 +393,93 @@ export class TdlibService extends EventEmitter {
     });
   }
 
+  private async fetchRawMessagesBatch(
+    chatId: number,
+    fromMessageId: number,
+    batchLimit: number,
+    topicId: number,
+    query: string
+  ): Promise<AnyTdClient[]> {
+    const trimmedQuery = query.trim();
+
+    // 1. Inside a Forum Topic (TDLib 1.8.56+ uses topic_id; older uses message_thread_id / getMessageThreadHistory)
+    if (topicId > 0) {
+      try {
+        const res = await this.client.invoke({
+          _: 'searchChatMessages',
+          chat_id: chatId,
+          topic_id: { _: 'messageTopicForum', forum_topic_id: topicId },
+          query: trimmedQuery,
+          from_message_id: fromMessageId,
+          offset: 0,
+          limit: batchLimit,
+          filter: { _: 'searchMessagesFilterEmpty' }
+        });
+        const msgs = res.messages || [];
+        if (msgs.length > 0 || fromMessageId > 0) return msgs;
+      } catch (err) {
+        this.logger.log('TDLib:Topic', `topic_id searchChatMessages fallback: ${err instanceof Error ? err.message : String(err)}`);
+      }
+
+      try {
+        const res = await this.client.invoke({
+          _: 'getMessageThreadHistory',
+          chat_id: chatId,
+          message_id: topicId,
+          from_message_id: fromMessageId,
+          offset: 0,
+          limit: batchLimit
+        });
+        const msgs = res.messages || [];
+        if (msgs.length > 0 || fromMessageId > 0) return msgs;
+      } catch (err) {
+        this.logger.log('TDLib:Topic', `getMessageThreadHistory fallback: ${err instanceof Error ? err.message : String(err)}`);
+      }
+
+      try {
+        const res = await this.client.invoke({
+          _: 'searchChatMessages',
+          chat_id: chatId,
+          query: trimmedQuery,
+          from_message_id: fromMessageId,
+          offset: 0,
+          limit: batchLimit,
+          filter: { _: 'searchMessagesFilterEmpty' },
+          message_thread_id: topicId
+        });
+        return res.messages || [];
+      } catch (err) {
+        this.logger.log('TDLib:Topic', `legacy message_thread_id failed: ${err instanceof Error ? err.message : String(err)}`);
+        return [];
+      }
+    }
+
+    // 2. Search query inside a channel (compatible with TDLib 1.8.73 — omit message_thread_id!)
+    if (trimmedQuery) {
+      const res = await this.client.invoke({
+        _: 'searchChatMessages',
+        chat_id: chatId,
+        query: trimmedQuery,
+        from_message_id: fromMessageId,
+        offset: 0,
+        limit: batchLimit,
+        filter: { _: 'searchMessagesFilterEmpty' }
+      });
+      return res.messages || [];
+    }
+
+    // 3. Regular channel browsing
+    const res = await this.client.invoke({
+      _: 'getChatHistory',
+      chat_id: chatId,
+      from_message_id: fromMessageId,
+      offset: 0,
+      limit: batchLimit,
+      only_local: false
+    });
+    return res.messages || [];
+  }
+
   async fetchChannelMedia(
     chatId: number,
     fromMessageId = 0,
@@ -404,59 +495,71 @@ export class TdlibService extends EventEmitter {
       return { items: [], lastMessageId: 0, hasMore: false };
     }
 
-    let messages: AnyTdClient[] = [];
-    if (query.trim() || topicId > 0) {
+    const collectedVideos: TelegramVideoPart[] = [];
+    let cursor = fromMessageId;
+    let hasMore = true;
+    const maxBatches = query.trim() ? 3 : 6;
+    const targetVideos = query.trim() ? 40 : 28;
+    const seenMsgIds = new Set<number>();
+
+    for (let batch = 0; batch < maxBatches; batch++) {
+      let messages: AnyTdClient[] = [];
       try {
-        const res = await this.client.invoke({
-          _: 'searchChatMessages',
-          chat_id: chatId,
-          query: query.trim(),
-          from_message_id: fromMessageId,
-          offset: 0,
-          limit,
-          filter: { _: 'searchMessagesFilterEmpty' },
-          message_thread_id: topicId > 0 ? topicId : 0
-        });
-        messages = res.messages || [];
+        messages = await this.fetchRawMessagesBatch(chatId, cursor, Math.max(limit, 80), topicId, query);
       } catch (err) {
-        this.logger.log('TDLib:Search', `searchChatMessages fallback for chat=${chatId}: ${err instanceof Error ? err.message : String(err)}`);
-        const res = await this.client.invoke({
-          _: 'getChatHistory',
-          chat_id: chatId,
-          from_message_id: fromMessageId,
-          offset: 0,
-          limit,
-          only_local: false
-        });
-        messages = res.messages || [];
+        this.logger.log('TDLib:Fetch', `chat=${chatId} batch=${batch} failed: ${err instanceof Error ? err.message : String(err)}`);
+        hasMore = false;
+        break;
       }
-    } else {
-      const res = await this.client.invoke({
-        _: 'getChatHistory',
-        chat_id: chatId,
-        from_message_id: fromMessageId,
-        offset: 0,
-        limit,
-        only_local: false
+
+      if (messages.length === 0) {
+        hasMore = false;
+        break;
+      }
+
+      const fresh = messages.filter((m) => {
+        if (seenMsgIds.has(m.id)) return false;
+        seenMsgIds.add(m.id);
+        return true;
       });
-      messages = res.messages || [];
+      if (fresh.length === 0) {
+        hasMore = false;
+        break;
+      }
+
+      const nextCursor = messages[messages.length - 1].id;
+      if (!nextCursor || nextCursor === cursor) {
+        hasMore = false;
+        break;
+      }
+      cursor = nextCursor;
+
+      const vids = this.extractVideosFromMessages(chatId, fresh);
+      collectedVideos.push(...vids);
+
+      if (collectedVideos.length >= targetVideos) {
+        break;
+      }
     }
 
-    const videos = this.extractVideosFromMessages(chatId, messages);
     const items = this.mapGroupedToMediaItems(
       chatId,
-      videos,
+      collectedVideos,
       thumbnailUrlBuilder,
       streamUrlBuilder,
       mergedUrlBuilder,
       zipUrlBuilder
     );
 
-    const lastMessageId = messages.length > 0 ? messages[messages.length - 1].id : 0;
+    this.logger.log(
+      'TDLib:Fetch',
+      `chat=${chatId} topic=${topicId} q="${query}" -> ${items.length} media items (${collectedVideos.length} raw videos), hasMore=${hasMore}`
+    );
+
     return {
       items,
-      lastMessageId,
-      hasMore: messages.length >= limit && lastMessageId > 0
+      lastMessageId: cursor,
+      hasMore
     };
   }
 
@@ -476,36 +579,44 @@ export class TdlibService extends EventEmitter {
     const targetChannels =
       monitoredChannelIds.length > 0
         ? allChannels.filter((c) => monitoredChannelIds.includes(c.id))
-        : allChannels.slice(0, 15);
+        : allChannels.slice(0, 20);
 
-    const cleanQuery = title.replace(/[^a-zA-Z0-9\s]/g, ' ').trim();
+    const cleanFull = title.replace(/[^a-zA-Z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    const words = cleanFull.split(' ').filter((w) => w.length >= 2);
+    const shortQuery = words.slice(0, 2).join(' ');
+    const queries = Array.from(new Set([cleanFull, shortQuery].filter(Boolean)));
     const candidates: Array<{ item: MediaItem; channelTitle: string }> = [];
 
-    this.logger.log('Matcher', `Searching "${cleanQuery}" across ${targetChannels.length} channels`);
+    this.logger.log('Matcher', `Searching ${JSON.stringify(queries)} across ${targetChannels.length} channels`);
 
     for (const ch of targetChannels) {
       if (!ch.chatId) continue;
-      try {
-        const res = await this.fetchChannelMedia(
-          ch.chatId,
-          0,
-          40,
-          0,
-          cleanQuery,
-          thumbnailUrlBuilder,
-          streamUrlBuilder,
-          mergedUrlBuilder,
-          zipUrlBuilder
-        );
-        for (const it of res.items) {
-          candidates.push({ item: it, channelTitle: ch.title });
+      for (const q of queries) {
+        try {
+          const res = await this.fetchChannelMedia(
+            ch.chatId,
+            0,
+            60,
+            0,
+            q,
+            thumbnailUrlBuilder,
+            streamUrlBuilder,
+            mergedUrlBuilder,
+            zipUrlBuilder
+          );
+          for (const it of res.items) {
+            candidates.push({ item: it, channelTitle: ch.title });
+          }
+          if (res.items.length > 0) break; // Found matches in this channel
+        } catch (err) {
+          this.logger.log('Matcher:ERR', `${ch.title}: ${err instanceof Error ? err.message : String(err)}`);
         }
-      } catch {
-        // Skip channel errors
       }
     }
 
-    return rankStreamMatches(candidates, title, year, season, episode);
+    const ranked = rankStreamMatches(candidates, title, year, season, episode);
+    this.logger.log('Matcher', `Ranked ${ranked.length} matches from ${candidates.length} candidates for "${title}"`);
+    return ranked;
   }
 
   async getFile(fileId: number): Promise<TdFileInfo> {

@@ -84,6 +84,8 @@ export default function App() {
 
   const [showDownloads, setShowDownloads] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showChannelPicker, setShowChannelPicker] = useState(false);
+  const [pickerSearch, setPickerSearch] = useState('');
   const [showLogs, setShowLogs] = useState(false);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [toast, setToast] = useState<string | null>(null);
@@ -140,6 +142,7 @@ export default function App() {
         setDetailsMeta(null);
         setShowDownloads(false);
         setShowSettings(false);
+        setShowChannelPicker(false);
         setShowLogs(false);
       }
     };
@@ -282,15 +285,43 @@ export default function App() {
       const res = await window.teleflix.fetchChannelMedia(
         activeChannel.chatId,
         lastMsgId,
-        60,
+        80,
         activeTopic?.topicId || 0,
         channelSearch
       );
-      setChannelItems((prev) => [...prev, ...res.items]);
+      setChannelItems((prev) => {
+        const seen = new Set(prev.map((x) => x.id));
+        const unique = res.items.filter((x) => !seen.has(x.id));
+        return [...prev, ...unique];
+      });
       setLastMsgId(res.lastMessageId);
       setHasMore(res.hasMore);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleContentScroll = (e: React.UIEvent<HTMLElement>) => {
+    const el = e.currentTarget;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 400) {
+      if (tab === 'channels' && activeChannel && (topics.length === 0 || activeTopic) && hasMore && !loading) {
+        void loadMoreChannel();
+      } else if (seeAllCatalog && !loading) {
+        const nextSkip = seeAllCatalog.skip + 25;
+        setLoading(true);
+        void window.teleflix
+          .getCatalog(seeAllCatalog.catalogId, nextSkip)
+          .then((more) => {
+            if (more.length > 0) {
+              setSeeAllCatalog((prev) => {
+                if (!prev) return null;
+                const seen = new Set(prev.items.map((x) => x.id));
+                return { ...prev, items: [...prev.items, ...more.filter((x) => !seen.has(x.id))], skip: nextSkip };
+              });
+            }
+          })
+          .finally(() => setLoading(false));
+      }
     }
   };
 
@@ -420,6 +451,17 @@ export default function App() {
     setSettings(await window.teleflix.updateSettings({ monitoredChannels: [...set] }));
   };
 
+  const monitoredChannelList = useMemo(() => {
+    const ids = new Set(settings?.monitoredChannels || []);
+    return channels.filter((ch) => ids.has(ch.id));
+  }, [channels, settings?.monitoredChannels]);
+
+  const filteredPickerChannels = useMemo(() => {
+    const q = pickerSearch.trim().toLowerCase();
+    if (!q) return channels;
+    return channels.filter((ch) => ch.title.toLowerCase().includes(q) || ch.id.includes(q));
+  }, [channels, pickerSearch]);
+
   const visibleSelectable = useMemo(() => {
     if (tab === 'channels' && activeChannel) return channelItems;
     if (tab === 'mylist') return myList;
@@ -542,7 +584,7 @@ export default function App() {
         <button className="icon-btn" onClick={() => setShowSettings(true)}>⚙</button>
       </header>
 
-      <main className="content">
+      <main className="content" onScroll={handleContentScroll}>
         {/* Search results */}
         {searchResults !== null && (
           <>
@@ -580,24 +622,7 @@ export default function App() {
               </div>
             </div>
             <div className="poster-grid">{seeAllCatalog.items.map((i) => renderCard(i, false))}</div>
-            <div style={{ textAlign: 'center', marginTop: 20 }}>
-              <button
-                className="btn-secondary"
-                disabled={loading}
-                onClick={async () => {
-                  const nextSkip = seeAllCatalog.skip + 25;
-                  setLoading(true);
-                  try {
-                    const more = await window.teleflix.getCatalog(seeAllCatalog.catalogId, nextSkip);
-                    setSeeAllCatalog((prev) => (prev ? { ...prev, items: [...prev.items, ...more], skip: nextSkip } : null));
-                  } finally {
-                    setLoading(false);
-                  }
-                }}
-              >
-                {loading ? 'Loading...' : 'Load More'}
-              </button>
-            </div>
+            {loading && <div style={{ textAlign: 'center', padding: 16, color: 'var(--text-secondary)', fontSize: 13 }}>Loading more...</div>}
           </>
         )}
 
@@ -660,33 +685,57 @@ export default function App() {
           <>
             <div className="subbar">
               <div className="subbar-title">
-                Telegram Channels ({channels.length}) • {settings?.monitoredChannels.length || 0} monitored for stream matching
+                Monitored Channels ({monitoredChannelList.length})
               </div>
-              <button className="btn-secondary" onClick={() => void openChannelsTab()}>Refresh</button>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  className="btn-primary"
+                  onClick={() => {
+                    setPickerSearch('');
+                    setShowChannelPicker(true);
+                    if (channels.length === 0) void window.teleflix.listChannels().then(setChannels);
+                  }}
+                >
+                  + Pick Channels
+                </button>
+                <button className="btn-secondary" onClick={() => void openChannelsTab()}>Refresh</button>
+              </div>
             </div>
-            <div className="channel-list">
-              {channels.map((ch) => {
-                const isMonitored = settings?.monitoredChannels.includes(ch.id) || false;
-                return (
+            {monitoredChannelList.length === 0 ? (
+              <div className="empty-state">
+                <p style={{ marginBottom: 14 }}>No channels selected yet. Choose which Telegram channels & forums you want to browse and monitor for Cinemeta stream matching.</p>
+                <button
+                  className="btn-primary"
+                  onClick={() => {
+                    setPickerSearch('');
+                    setShowChannelPicker(true);
+                  }}
+                >
+                  + Choose Channels
+                </button>
+              </div>
+            ) : (
+              <div className="channel-list">
+                {monitoredChannelList.map((ch) => (
                   <div key={ch.id} className="channel-card" onClick={() => void openChannel(ch)}>
                     <div style={{ flex: 1 }}>
                       <div style={{ fontWeight: 700, marginBottom: 2 }}>{ch.title}</div>
                       <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{ch.rating} • {ch.overview}</div>
                     </div>
                     <button
-                      className={isMonitored ? 'btn-blue' : 'btn-secondary'}
+                      className="btn-secondary"
                       style={{ padding: '4px 9px', fontSize: 11 }}
                       onClick={(e) => {
                         e.stopPropagation();
                         void toggleMonitoredChannel(ch.id);
                       }}
                     >
-                      {isMonitored ? '✓ Monitored' : '+ Monitor'}
+                      Remove
                     </button>
                   </div>
-                );
-              })}
-            </div>
+                ))}
+              </div>
+            )}
           </>
         )}
 
@@ -760,11 +809,17 @@ export default function App() {
             </div>
 
             <div className="video-grid">{channelItems.map((i) => renderCard(i, true))}</div>
-            {hasMore && (
-              <div style={{ textAlign: 'center', marginTop: 20 }}>
-                <button className="btn-secondary" disabled={loading} onClick={() => void loadMoreChannel()}>
-                  {loading ? 'Loading...' : 'Load More Videos'}
-                </button>
+            {loading && (
+              <div style={{ textAlign: 'center', padding: 18, color: 'var(--text-secondary)', fontSize: 13 }}>
+                Loading videos...
+              </div>
+            )}
+            {!loading && channelItems.length === 0 && (
+              <div className="empty-state">No videos found in this {activeTopic ? 'topic' : 'channel'}.</div>
+            )}
+            {!loading && !hasMore && channelItems.length > 0 && (
+              <div style={{ textAlign: 'center', padding: 14, color: 'var(--text-secondary)', fontSize: 12 }}>
+                End of channel ({channelItems.length} videos loaded)
               </div>
             )}
           </>
@@ -1384,6 +1439,47 @@ export default function App() {
               >
                 Open Logs
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Channel Picker Modal (select which Telegram channels appear in Channels tab) */}
+      {showChannelPicker && (
+        <div className="modal-backdrop" onClick={() => setShowChannelPicker(false)}>
+          <div className="modal-card" style={{ width: 'min(600px, 100%)' }} onClick={(e) => e.stopPropagation()}>
+            <div className="subbar">
+              <div style={{ fontWeight: 700, fontSize: 17 }}>Pick Monitored Channels ({settings?.monitoredChannels.length || 0})</div>
+              <button className="btn-primary" onClick={() => setShowChannelPicker(false)}>Done</button>
+            </div>
+            <div className="field">
+              <input
+                placeholder="Search Telegram chats & channels..."
+                value={pickerSearch}
+                onChange={(e) => setPickerSearch(e.target.value)}
+              />
+            </div>
+            <div style={{ maxHeight: '55vh', overflowY: 'auto' }}>
+              {filteredPickerChannels.length === 0 ? (
+                <div className="empty-state" style={{ padding: 24 }}>No matching chats found.</div>
+              ) : (
+                filteredPickerChannels.map((ch) => {
+                  const checked = settings?.monitoredChannels.includes(ch.id) || false;
+                  return (
+                    <div
+                      key={ch.id}
+                      className="sheet-action"
+                      onClick={() => void toggleMonitoredChannel(ch.id)}
+                    >
+                      <div className={`check-circle ${checked ? 'checked' : ''}`}>{checked ? '✓' : ''}</div>
+                      <div style={{ flex: 1 }}>
+                        <div style={{ fontWeight: 600, fontSize: 13.5 }}>{ch.title}</div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{ch.rating} • {ch.overview}</div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
         </div>
