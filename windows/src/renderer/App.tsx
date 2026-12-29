@@ -722,7 +722,7 @@ export default function App() {
           isTelegramMedia={item.type === 'telegram_media' || item.type === 'history_group'}
         />
 
-        {item.type === 'telegram_media' && (() => {
+        {(item.type === 'telegram_media' || item.type === 'history_group') && (() => {
           const fname = (item.originalFileName || item.title || '').toLowerCase();
           const isZip =
             item.mimeType === 'application/zip' ||

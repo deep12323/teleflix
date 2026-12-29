@@ -7,7 +7,8 @@ import { DesktopDownloadManager } from './downloadManager';
 import { fetchCinemetaCatalog, fetchDiscoveryRows, fetchSeriesMeta, searchCinemeta } from './cinemeta';
 import { launchExternalPlayer } from './playerHelper';
 import { TeleflixLogger } from './logger';
-import { AppSettings, MediaItem, SplitDownloadOptions } from './types';
+import { formatFileSize, groupTelegramVideos, isZipArchiveFilename } from './mediaParser';
+import { AppSettings, MediaItem, SplitDownloadOptions, TelegramVideoPart } from './types';
 
 let mainWindow: BrowserWindow | null = null;
 let logger: TeleflixLogger;
@@ -319,14 +320,106 @@ function registerIpc(): void {
       };
     });
 
+  const buildGroupedWatchHistory = (rawItems: MediaItem[]): MediaItem[] => {
+    const seenIds = new Set<string>();
+    const deduped: MediaItem[] = [];
+    for (const it of rawItems) {
+      const key = it.id || it.streamUrl || '';
+      if (!key || seenIds.has(key)) continue;
+      seenIds.add(key);
+      deduped.push(it);
+    }
+
+    const extractChatMsg = (it: MediaItem): { chatId: number; messageId: number } => {
+      let chatId = it.chatId || it.parts?.[0]?.chatId || 0;
+      let messageId = it.messageId || it.parts?.[0]?.messageId || 0;
+      if ((!chatId || !messageId) && it.id) {
+        const clean = it.id.replace(/^(single_|stream_|automovie_|zip_|group_)/, '');
+        const segs = clean.split('_');
+        if (segs.length >= 2) {
+          const c = Number(segs[0]);
+          const m = Number(segs[1]);
+          if (Number.isFinite(c) && Number.isFinite(m) && c !== 0 && m !== 0) {
+            chatId = c;
+            messageId = m;
+          }
+        }
+      }
+      return { chatId, messageId };
+    };
+
+    const singles: Array<{ item: MediaItem; part: TelegramVideoPart }> = [];
+    const partToItem = new Map<string, MediaItem>();
+    const out: MediaItem[] = [];
+
+    deduped.forEach((it, idx) => {
+      if (it.parts && it.parts.length > 1) {
+        const isZipGroup = it.parts.some((p) => isZipArchiveFilename(p.fileName, p.mimeType)) ||
+          isZipArchiveFilename(it.originalFileName || it.title, it.mimeType);
+        out.push({
+          ...it,
+          type: isZipGroup ? 'telegram_media' : 'history_group',
+          year: 'Watched'
+        });
+        return;
+      }
+      const { chatId, messageId } = extractChatMsg(it);
+      const fakeMsgId = messageId || idx + 1_000_000;
+      const part: TelegramVideoPart = {
+        messageId: fakeMsgId,
+        chatId,
+        fileName: it.originalFileName || it.title,
+        fileSize: it.fileSize || 0,
+        duration: 0,
+        fileId: it.fileId || 0,
+        mimeType: it.mimeType || 'video/mp4',
+        caption: it.overview || ''
+      };
+      singles.push({ item: it, part });
+      partToItem.set(`${chatId}_${fakeMsgId}`, it);
+    });
+
+    const grouped = groupTelegramVideos(singles.map((s) => s.part));
+    for (const g of grouped) {
+      if (g.isGroup && g.parts.length > 1) {
+        const matched = g.parts.map((p) => partToItem.get(`${p.chatId}_${p.messageId}`)).filter(Boolean) as MediaItem[];
+        const mostRecent = matched[0];
+        if (!mostRecent) continue;
+        const totalSize = g.parts.reduce((acc, p) => acc + (p.fileSize || 0), 0);
+        const firstChat = g.parts[0].chatId || mostRecent.chatId || 0;
+        const isZipGroup = g.parts.some((p) => isZipArchiveFilename(p.fileName, p.mimeType));
+        out.push({
+          id: `group_${firstChat}_${g.baseName}`,
+          title: g.baseName,
+          posterUrl: mostRecent.posterUrl,
+          year: 'Watched',
+          rating: isZipGroup ? `Archive (${g.parts.length} parts)` : `Split Pack (${g.parts.length} parts)`,
+          overview: `Multi-part pack: ${g.baseName} (${g.parts.length} parts • ${formatFileSize(totalSize)})`,
+          type: isZipGroup ? 'telegram_media' : 'history_group',
+          streamUrl: mostRecent.streamUrl,
+          originalFileName: g.baseName,
+          fileSize: totalSize,
+          chatId: firstChat,
+          parts: g.parts
+        });
+      } else {
+        const p = g.parts[0];
+        const orig = partToItem.get(`${p.chatId}_${p.messageId}`);
+        if (orig) out.push(orig);
+      }
+    }
+
+    return out;
+  };
+
   ipcMain.handle('store:mylist', () => refreshMediaUrls(store.getMyList()));
   ipcMain.handle('store:toggle-mylist', (_, item: MediaItem) => {
     const res = store.toggleMyList(item);
     return { bookmarked: res.bookmarked, items: refreshMediaUrls(res.items) };
   });
   ipcMain.handle('store:clear-mylist', () => store.clearMyList());
-  ipcMain.handle('store:history', () => refreshMediaUrls(store.getWatchHistory()));
-  ipcMain.handle('store:remove-history', (_, id: string) => refreshMediaUrls(store.removeWatchHistory(id)));
+  ipcMain.handle('store:history', () => refreshMediaUrls(buildGroupedWatchHistory(store.getWatchHistory())));
+  ipcMain.handle('store:remove-history', (_, id: string) => refreshMediaUrls(buildGroupedWatchHistory(store.removeWatchHistory(id))));
   ipcMain.handle('store:clear-history', () => store.clearWatchHistory());
   ipcMain.handle('store:get-resume', (_, id: string) => store.getResumePoint(id));
   ipcMain.handle('store:reset-resume', (_, id: string) => store.setResumePoint(id, 0, 0));
