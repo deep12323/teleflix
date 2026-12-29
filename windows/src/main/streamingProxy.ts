@@ -22,6 +22,7 @@ export class StreamingProxy {
   private fileLocks = new Map<number, Promise<unknown>>();
   private lastPrefetchOffset = new Map<number, number>();
   private zipMethodCache = new Map<number, number>();
+  private reqSeq = 0;
 
   constructor(private tdlib: TdlibService, private logger: TeleflixLogger) {}
 
@@ -277,6 +278,9 @@ export class StreamingProxy {
 
       const parts = urlObj.pathname.split('/');
       const route = parts[1];
+      if (route !== 'thumbnail') {
+        this.logger.log('TelegramProxy', `HTTP ${req.method || 'GET'} ${urlObj.pathname} | Range: ${req.headers.range || 'full'}`);
+      }
 
       if (route === 'thumbnail') {
         const fileId = parseInt(parts[2] || '0', 10);
@@ -368,6 +372,16 @@ export class StreamingProxy {
         }
 
         const { start, end, isPartial } = this.parseRange(req.headers.range, virtualSize);
+        const reqId = ++this.reqSeq;
+        const startMs = Date.now();
+        let bytesServed = 0;
+        let chunksFetched = 0;
+        let exitReason = 'eof';
+        this.logger.log(
+          'TelegramProxy',
+          `Stream START id=merged(${fileIds.length}) range=${req.headers.range || 'full'} reqId=${reqId} prefetchMb=${this.prefetchMb}`
+        );
+
         res.writeHead(isPartial ? 206 : 200, {
           'Accept-Ranges': 'bytes',
           'Content-Type': 'application/octet-stream',
@@ -381,21 +395,40 @@ export class StreamingProxy {
         });
 
         let cursor = start;
-        while (cursor <= end && !clientClosed) {
-          const absPos = baseOffset + cursor;
-          const seg = segments.find((s) => absPos >= s.start && absPos < s.start + s.size);
-          if (!seg) break;
-          const localOffset = absPos - seg.start;
-          const segRemaining = seg.size - localOffset;
-          const toRead = Math.min(CHUNK_SIZE, end - cursor + 1, segRemaining);
-          const buf = await this.readTdChunk(seg.fileId, localOffset, toRead);
-          if (!buf) break;
-          if (!res.write(buf)) {
-            await new Promise<void>((r) => res.once('drain', r));
+        try {
+          while (cursor <= end && !clientClosed) {
+            const absPos = baseOffset + cursor;
+            const seg = segments.find((s) => absPos >= s.start && absPos < s.start + s.size);
+            if (!seg) {
+              exitReason = 'segment_missing';
+              break;
+            }
+            const localOffset = absPos - seg.start;
+            const segRemaining = seg.size - localOffset;
+            const toRead = Math.min(CHUNK_SIZE, end - cursor + 1, segRemaining);
+            const buf = await this.readTdChunk(seg.fileId, localOffset, toRead);
+            if (!buf) {
+              exitReason = 'chunk_null';
+              break;
+            }
+            chunksFetched++;
+            if (!res.write(buf)) {
+              await new Promise<void>((r) => res.once('drain', r));
+            }
+            cursor += buf.length;
+            bytesServed += buf.length;
           }
-          cursor += buf.length;
+          if (clientClosed && cursor <= end) exitReason = 'client_closed';
+        } finally {
+          const durationMs = Math.max(1, Date.now() - startMs);
+          const avgKbps = Math.round((bytesServed * 8) / durationMs);
+          const mb = (bytesServed / 1048576).toFixed(2);
+          this.logger.log(
+            'TelegramProxy',
+            `Stream END id=merged(${fileIds.length}) reqId=${reqId} bytesServed=${bytesServed} (${mb} MB) durationMs=${durationMs} chunksFetched=${chunksFetched} avgKbps=${avgKbps} reason=${exitReason}`
+          );
+          if (!res.writableEnded) res.end();
         }
-        if (!res.writableEnded) res.end();
         return;
       }
 
@@ -404,7 +437,7 @@ export class StreamingProxy {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (!msg.includes('Canceled by another downloadFile') && !msg.includes('File download has failed')) {
-        this.logger.log('Proxy:ERR', msg);
+        this.logger.log('Proxy:ERR', msg, true);
       }
       if (!res.headersSent) res.writeHead(500);
       if (!res.writableEnded) res.end('Streaming error');
@@ -419,6 +452,16 @@ export class StreamingProxy {
     virtualSize: number
   ): Promise<void> {
     const { start, end, isPartial } = this.parseRange(req.headers.range, virtualSize);
+    const reqId = ++this.reqSeq;
+    const startMs = Date.now();
+    let bytesServed = 0;
+    let chunksFetched = 0;
+    let exitReason = 'eof';
+    this.logger.log(
+      'TelegramProxy',
+      `Stream START id=${fileId} range=${req.headers.range || 'full'} reqId=${reqId} prefetchMb=${this.prefetchMb}`
+    );
+
     res.writeHead(isPartial ? 206 : 200, {
       'Accept-Ranges': 'bytes',
       'Content-Type': 'application/octet-stream',
@@ -432,15 +475,31 @@ export class StreamingProxy {
     });
 
     let cursor = start;
-    while (cursor <= end && !clientClosed) {
-      const toRead = Math.min(CHUNK_SIZE, end - cursor + 1);
-      const buf = await this.readTdChunk(fileId, baseOffset + cursor, toRead);
-      if (!buf) break;
-      if (!res.write(buf)) {
-        await new Promise<void>((r) => res.once('drain', r));
+    try {
+      while (cursor <= end && !clientClosed) {
+        const toRead = Math.min(CHUNK_SIZE, end - cursor + 1);
+        const buf = await this.readTdChunk(fileId, baseOffset + cursor, toRead);
+        if (!buf) {
+          exitReason = 'chunk_null';
+          break;
+        }
+        chunksFetched++;
+        if (!res.write(buf)) {
+          await new Promise<void>((r) => res.once('drain', r));
+        }
+        cursor += buf.length;
+        bytesServed += buf.length;
       }
-      cursor += buf.length;
+      if (clientClosed && cursor <= end) exitReason = 'client_closed';
+    } finally {
+      const durationMs = Math.max(1, Date.now() - startMs);
+      const avgKbps = Math.round((bytesServed * 8) / durationMs);
+      const mb = (bytesServed / 1048576).toFixed(2);
+      this.logger.log(
+        'TelegramProxy',
+        `Stream END id=${fileId} reqId=${reqId} bytesServed=${bytesServed} (${mb} MB) durationMs=${durationMs} chunksFetched=${chunksFetched} avgKbps=${avgKbps} reason=${exitReason}`
+      );
+      if (!res.writableEnded) res.end();
     }
-    if (!res.writableEnded) res.end();
   }
 }

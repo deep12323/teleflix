@@ -2135,13 +2135,19 @@ export default function App() {
                 >
                   Copy
                 </button>
-                <button className="btn-secondary" onClick={async () => { await window.teleflix.clearLogs(); setLogs([]); }}>Clear</button>
+                <button className="btn-secondary" onClick={async () => { await window.teleflix.clearLogs(); setLogs(await window.teleflix.getLogs()); }}>Clear</button>
                 <button className="btn-secondary" onClick={async () => setLogs(await window.teleflix.getLogs())}>Refresh</button>
                 <button className="btn-secondary" onClick={() => setShowLogs(false)}>Close</button>
               </div>
             </div>
             <div className="mono-box">
-              {logs.length === 0 ? 'No logs recorded yet.' : logs.map((l) => `[${l.timestamp}] [${l.tag}] ${l.message}`).join('\n')}
+              {logs.length === 0
+                ? 'No logs recorded yet.'
+                : logs.map((l, idx) => (
+                    <div key={idx} style={{ color: l.isError || l.tag.includes(':ERR') ? '#f87171' : undefined }}>
+                      {`[${l.timestamp}] [${l.tag}] ${l.message}`}
+                    </div>
+                  ))}
             </div>
           </div>
         </div>

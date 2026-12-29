@@ -109,6 +109,7 @@ export interface LogEntry {
   timestamp: string;
   tag: string;
   message: string;
+  isError?: boolean;
 }
 
 export interface TeleflixApi {
