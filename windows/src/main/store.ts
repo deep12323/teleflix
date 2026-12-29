@@ -138,7 +138,8 @@ export class LocalStore {
   }
 
   setResumePoint(id: string, positionMs: number, durationMs: number): void {
-    if (positionMs <= 3000) {
+    const completed = durationMs > 0 && positionMs >= durationMs * 0.92;
+    if (positionMs <= 3000 || completed) {
       delete this.data.resumePoints[id];
     } else {
       this.data.resumePoints[id] = { positionMs, durationMs, updatedAt: Date.now() };

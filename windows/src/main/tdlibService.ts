@@ -332,6 +332,25 @@ export class TdlibService extends EventEmitter {
     }
   }
 
+  private resolveDisplayName(fileName: string | undefined, caption: string | undefined, defaultExt: string): string {
+    const genericNames = new Set([
+      'default_name.mkv', 'default_name.mp4', 'video.mp4', 'video.mkv',
+      'file.mp4', 'file.mkv', 'audio.mp3', 'document', ''
+    ]);
+    const clean = (fileName || '').trim();
+    if (clean && !genericNames.has(clean.toLowerCase())) {
+      return clean;
+    }
+    const firstLine = (caption || '').split(/\r?\n/)[0]?.trim() || '';
+    if (firstLine) {
+      const safe = firstLine.replace(/[<>:"/\\|?*]/g, '').trim().slice(0, 120);
+      if (safe) {
+        return /\.[a-z0-9]{2,5}$/i.test(safe) ? safe : `${safe}.${defaultExt}`;
+      }
+    }
+    return clean || `Unnamed_Media.${defaultExt}`;
+  }
+
   private extractVideosFromMessages(chatId: number, messages: AnyTdClient[]): TelegramVideoPart[] {
     const videos: TelegramVideoPart[] = [];
     for (const msg of messages) {
@@ -340,7 +359,8 @@ export class TdlibService extends EventEmitter {
 
       if (content._ === 'messageVideo' && content.video) {
         const v = content.video;
-        const fileName = v.file_name || `video_${msg.id}.mp4`;
+        const caption = content.caption?.text || '';
+        const fileName = this.resolveDisplayName(v.file_name, caption, 'mp4');
         const file = v.video;
         const fileSize = file?.size || file?.expected_size || 0;
         videos.push({
@@ -352,11 +372,12 @@ export class TdlibService extends EventEmitter {
           fileId: file?.id || 0,
           mimeType: v.mime_type || 'video/mp4',
           thumbnailFileId: v.thumbnail?.file?.id,
-          caption: content.caption?.text || ''
+          caption
         });
       } else if (content._ === 'messageDocument' && content.document) {
         const d = content.document;
-        const fileName = d.file_name || `file_${msg.id}`;
+        const caption = content.caption?.text || '';
+        const fileName = this.resolveDisplayName(d.file_name, caption, 'mkv');
         const mime = (d.mime_type || '').toLowerCase();
         const isVideoDoc =
           mime.startsWith('video/') ||
@@ -378,7 +399,7 @@ export class TdlibService extends EventEmitter {
           fileId: file?.id || 0,
           mimeType: mime || (isAudioDoc ? 'audio/mpeg' : 'application/octet-stream'),
           thumbnailFileId: d.thumbnail?.file?.id,
-          caption: content.caption?.text || ''
+          caption
         });
       } else if (content._ === 'messageAudio' && content.audio) {
         const a = content.audio;
@@ -980,6 +1001,14 @@ export class TdlibService extends EventEmitter {
           fileId: content.document.document.id,
           fileSize: content.document.document.size || content.document.document.expected_size || 0,
           fileName: content.document.file_name || ''
+        };
+      }
+      if (content?._ === 'messageAudio' && content.audio?.audio?.id) {
+        const a = content.audio;
+        return {
+          fileId: a.audio.id,
+          fileSize: a.audio.size || a.audio.expected_size || 0,
+          fileName: a.file_name || a.title || ''
         };
       }
     } catch (err) {
