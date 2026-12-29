@@ -42,6 +42,7 @@ export function extractPartNumber(name: string): number {
   const partMatch =
     name.match(/[._\s-]*(?:part|pt|cd)[._\s-]*(\d{1,4})/i) ||
     name.match(/\((?:part|pt)?\s*(\d{1,4})\)/i) ||
+    name.match(/\.z(\d{2,3})$/i) ||
     name.match(/\.(\d{1,4})$/);
   return partMatch ? parseInt(partMatch[1], 10) : 0;
 }
@@ -50,8 +51,9 @@ export function extractBaseNameForGrouping(fileName: string): string {
   return fileName
     .replace(/[._\s-]*(?:part|pt|cd)[._\s-]*\d{1,4}(?=\.[^.]+$|$)/i, '')
     .replace(/\((?:part|pt)?\s*\d{1,4}\)/i, '')
+    .replace(/\.z\d{2,3}$/i, '')
     .replace(/\.\d{3,4}$/, '')
-    .replace(/\.(mkv|mp4|avi|webm|mov|zip|rar|ts)$/i, '')
+    .replace(/\.(mkv|mp4|avi|webm|mov|zip|rar|7z|ts)$/i, '')
     .trim();
 }
 
