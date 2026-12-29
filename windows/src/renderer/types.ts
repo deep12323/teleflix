@@ -146,6 +146,7 @@ export interface TeleflixApi {
     season?: number,
     episode?: number
   ) => Promise<StreamMatch[]>;
+  searchMedia: (query: string, includeAudio?: boolean) => Promise<MediaItem[]>;
 
   getDiscoveryRows: (
     mode?: 'home' | 'movies' | 'series'

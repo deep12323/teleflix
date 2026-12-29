@@ -378,10 +378,10 @@ export default function App() {
     setLoading(true);
     setSearchFilter('all');
     try {
-      const [cinemetaRes, tgMatches] = await Promise.all([
+      const [cinemetaRes, tgItems] = await Promise.all([
         window.teleflix.searchCinemeta(q),
         auth.state === 'ready'
-          ? window.teleflix.searchStreams(q)
+          ? window.teleflix.searchMedia(q, true)
           : Promise.resolve([])
       ]);
       const qLower = q.toLowerCase();
@@ -391,7 +391,7 @@ export default function App() {
           : [];
       setSearchResults(cinemetaRes);
       setOpenedFromSearch(false);
-      setSearchTelegramVideos(tgMatches.map((m) => m.item));
+      setSearchTelegramVideos(tgItems);
       setSearchTelegramChannels(chMatches);
       setSeeAllCatalog(null);
       setTab('home');

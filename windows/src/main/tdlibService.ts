@@ -979,6 +979,133 @@ export class TdlibService extends EventEmitter {
     return ranked;
   }
 
+  /**
+   * Direct global + monitored-channel media search matching Android's
+   * SearchActivity -> TelegramRepository.searchVideoMessages(query, includeAudio = true).
+   * Returns ALL matching videos, archives, and audio files without score filtering.
+   */
+  async searchMedia(
+    monitoredChannelIds: string[],
+    query: string,
+    includeAudio = true,
+    thumbnailUrlBuilder: (fileId: number) => string,
+    streamUrlBuilder: (fileId: number, fileName: string, fileSize: number) => string,
+    mergedUrlBuilder?: (parts: TelegramVideoPart[], baseName: string) => string,
+    zipUrlBuilder?: (fileId: number, fileName: string, fileSize: number) => string
+  ): Promise<MediaItem[]> {
+    if (!this.client || this.status.state !== 'ready' || !query.trim()) {
+      return [];
+    }
+
+    const q = query.trim();
+    const filters: Array<string | null> = [
+      null,
+      'searchMessagesFilterVideo',
+      'searchMessagesFilterDocument'
+    ];
+    if (includeAudio) {
+      filters.push('searchMessagesFilterAudio');
+    }
+
+    const seenMsgKeys = new Set<string>();
+    const rawVideos: TelegramVideoPart[] = [];
+
+    // 1. Global search across ALL chats/channels/topics/archive with all filters (limit 100 each)
+    const globalTasks = filters.map(async (filterType) => {
+      try {
+        const req: Record<string, unknown> = {
+          _: 'searchMessages',
+          chat_list: null,
+          query: q,
+          offset: '',
+          limit: 100
+        };
+        if (filterType) req.filter = { _: filterType };
+        const res = await this.client.invoke(req);
+        const msgs: AnyTdClient[] = res.messages || [];
+        for (const msg of msgs) {
+          const chatId = msg.chat_id || 0;
+          const key = `${chatId}_${msg.id}`;
+          if (seenMsgKeys.has(key)) continue;
+          seenMsgKeys.add(key);
+          rawVideos.push(...this.extractVideosFromMessages(chatId, [msg]));
+        }
+      } catch (err) {
+        this.logger.log(
+          'Search:ERR',
+          `searchMessages(${filterType || 'default'}, q="${q}"): ${err instanceof Error ? err.message : String(err)}`,
+          true
+        );
+      }
+    });
+    await Promise.all(globalTasks);
+
+    // 2. Explicitly search monitored channels directly across all filters (matches Android)
+    const allChannels =
+      this.cachedChannels.length > 0 && Date.now() - this.cachedChannelsAt < 60_000
+        ? this.cachedChannels
+        : await this.listChannels();
+    if (monitoredChannelIds.length > 0) {
+      const monitored = allChannels.filter((c) => monitoredChannelIds.includes(c.id));
+      const chTasks = monitored.flatMap((ch) => {
+        if (!ch.chatId) return [];
+        const chatId = ch.chatId;
+        return filters.map(async (filterType) => {
+          try {
+            const req: Record<string, unknown> = {
+              _: 'searchChatMessages',
+              chat_id: chatId,
+              query: q,
+              from_message_id: 0,
+              offset: 0,
+              limit: 100
+            };
+            if (filterType) req.filter = { _: filterType };
+            const res = await this.client.invoke(req);
+            const msgs: AnyTdClient[] = res.messages || [];
+            for (const msg of msgs) {
+              const key = `${chatId}_${msg.id}`;
+              if (seenMsgKeys.has(key)) continue;
+              seenMsgKeys.add(key);
+              rawVideos.push(...this.extractVideosFromMessages(chatId, [msg]));
+            }
+          } catch {
+            // Ignore per-channel errors
+          }
+        });
+      });
+      await Promise.all(chTasks);
+    }
+
+    // 3. Deduplicate by (fileName, fileSize) like Android and group split packs per chat
+    const seenFileKeys = new Set<string>();
+    const videosByChat = new Map<number, TelegramVideoPart[]>();
+    for (const v of rawVideos) {
+      const fKey = `${v.fileName}__${v.fileSize}`;
+      if (seenFileKeys.has(fKey)) continue;
+      seenFileKeys.add(fKey);
+      if (!videosByChat.has(v.chatId)) videosByChat.set(v.chatId, []);
+      videosByChat.get(v.chatId)!.push(v);
+    }
+
+    const items: MediaItem[] = [];
+    for (const [chatId, vids] of videosByChat.entries()) {
+      items.push(
+        ...this.mapGroupedToMediaItems(
+          chatId,
+          vids,
+          thumbnailUrlBuilder,
+          streamUrlBuilder,
+          mergedUrlBuilder,
+          zipUrlBuilder
+        )
+      );
+    }
+
+    this.logger.log('Search', `searchMedia("${q}") -> ${rawVideos.length} raw -> ${items.length} grouped items`);
+    return items;
+  }
+
   async getFile(fileId: number): Promise<TdFileInfo> {
     if (!this.client) throw new Error('TDLib is not initialized');
     return await this.client.invoke({ _: 'getFile', file_id: fileId });

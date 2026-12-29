@@ -54,6 +54,8 @@ export const teleflixApi = {
     season?: number,
     episode?: number
   ): Promise<StreamMatch[]> => ipcRenderer.invoke('telegram:search-streams', title, year, season, episode),
+  searchMedia: (query: string, includeAudio = true): Promise<MediaItem[]> =>
+    ipcRenderer.invoke('telegram:search-media', query, includeAudio),
 
   // Discovery / Cinemeta
   getDiscoveryRows: (

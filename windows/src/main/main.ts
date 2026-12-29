@@ -135,6 +135,19 @@ function registerIpc(): void {
         (fileId, fileName, fileSize) => proxy.getZipUrl(fileId, fileName, fileSize)
       )
   );
+  ipcMain.handle(
+    'telegram:search-media',
+    (_, query: string, includeAudio = true) =>
+      tdlib.searchMedia(
+        store.getSettings().monitoredChannels,
+        query,
+        includeAudio,
+        (fileId) => proxy.getThumbnailUrl(fileId),
+        (fileId, fileName, fileSize) => proxy.getFileUrl(fileId, fileName, fileSize),
+        (parts, baseName) => proxy.getMergedUrl(parts, baseName),
+        (fileId, fileName, fileSize) => proxy.getZipUrl(fileId, fileName, fileSize)
+      )
+  );
 
   ipcMain.handle('cinemeta:discovery', (_, mode: 'home' | 'movies' | 'series' = 'home') => fetchDiscoveryRows(mode));
   ipcMain.handle('cinemeta:catalog', (_, catalogId: string, skip: number) => fetchCinemetaCatalog(catalogId, skip));
