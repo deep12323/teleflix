@@ -23,8 +23,26 @@ function fmtTime(ms: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
 }
 
+const GENRES = [
+  'All',
+  'Action',
+  'Adventure',
+  'Animation',
+  'Comedy',
+  'Crime',
+  'Documentary',
+  'Drama',
+  'Fantasy',
+  'Horror',
+  'Mystery',
+  'Romance',
+  'Sci-Fi',
+  'Thriller'
+];
+
 export default function App() {
   const [tab, setTab] = useState<Tab>('home');
+  const [selectedGenre, setSelectedGenre] = useState<string>('All');
   const [auth, setAuth] = useState<AuthStatus>({ state: 'unconfigured' });
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [rows, setRows] = useState<Array<{ title: string; catalogId: string; items: MediaItem[] }>>([]);
@@ -141,6 +159,7 @@ export default function App() {
 
   const loadDiscoveryMode = async (mode: 'home' | 'movies' | 'series') => {
     setTab(mode);
+    setSelectedGenre('All');
     setSearchResults(null);
     setSeeAllCatalog(null);
     setSelectionMode(false);
@@ -148,6 +167,29 @@ export default function App() {
     setLoading(true);
     try {
       setRows(await window.teleflix.getDiscoveryRows(mode));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const selectGenre = async (genre: string) => {
+    setSelectedGenre(genre);
+    setSearchResults(null);
+    if (genre === 'All') {
+      setSeeAllCatalog(null);
+      return;
+    }
+    const base = tab === 'series' ? 'series' : 'movie';
+    const catalogId = `${base}/top/genre=${encodeURIComponent(genre)}`;
+    setLoading(true);
+    try {
+      const items = await window.teleflix.getCatalog(catalogId, 0);
+      setSeeAllCatalog({
+        title: `${genre} ${tab === 'series' ? 'TV Series' : 'Movies'}`,
+        catalogId,
+        items,
+        skip: 0
+      });
     } finally {
       setLoading(false);
     }
@@ -506,12 +548,28 @@ export default function App() {
           </>
         )}
 
+        {/* Genre filter pills for Movies & TV Series */}
+        {(tab === 'movies' || tab === 'series') && searchResults === null && (
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 14 }}>
+            {GENRES.map((g) => (
+              <button
+                key={g}
+                className={`pill-btn ${selectedGenre === g ? 'active' : ''}`}
+                style={{ padding: '5px 11px', fontSize: 12 }}
+                onClick={() => void selectGenre(g)}
+              >
+                {g}
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* See All catalog view */}
         {searchResults === null && seeAllCatalog && (
           <>
             <div className="subbar">
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <button className="btn-secondary" onClick={() => setSeeAllCatalog(null)}>← Back</button>
+                <button className="btn-secondary" onClick={() => { setSeeAllCatalog(null); setSelectedGenre('All'); }}>← Back</button>
                 <div className="subbar-title">{seeAllCatalog.title}</div>
               </div>
             </div>
