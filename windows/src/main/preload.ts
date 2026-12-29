@@ -38,6 +38,10 @@ export const teleflixApi = {
     query = ''
   ): Promise<{ items: MediaItem[]; lastMessageId: number; hasMore: boolean }> =>
     ipcRenderer.invoke('telegram:channel-media', chatId, fromMessageId, limit, topicId, query),
+  fetchPinnedMedia: (chatId: number, topicId = 0): Promise<MediaItem[]> =>
+    ipcRenderer.invoke('telegram:pinned', chatId, topicId),
+  fetchFromBeginning: (chatId: number, topicId = 0): Promise<{ items: MediaItem[]; lastMessageId: number; hasMore: boolean }> =>
+    ipcRenderer.invoke('telegram:beginning', chatId, topicId),
   searchStreams: (
     title: string,
     year?: string,

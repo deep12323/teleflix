@@ -90,6 +90,8 @@ export default function App() {
   const [showDownloads, setShowDownloads] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showChannelPicker, setShowChannelPicker] = useState(false);
+  const [showChannelOptions, setShowChannelOptions] = useState(false);
+  const [pinnedItems, setPinnedItems] = useState<MediaItem[] | null>(null);
   const [pickerSearch, setPickerSearch] = useState('');
   const [pickerFilter, setPickerFilter] = useState<'All' | 'Channel' | 'Forum' | 'Group' | 'Bot' | 'Chat' | 'Archived'>('All');
   const [showLogs, setShowLogs] = useState(false);
@@ -159,6 +161,8 @@ export default function App() {
         setShowDownloads(false);
         setShowSettings(false);
         setShowChannelPicker(false);
+        setShowChannelOptions(false);
+        setPinnedItems(null);
         setShowLogs(false);
       }
     };
@@ -1012,13 +1016,12 @@ export default function App() {
                   <button className="btn-secondary" type="submit">Go</button>
                 </form>
                 <button
-                  className="btn-blue"
-                  onClick={() => {
-                    setSelectionMode((prev) => !prev);
-                    setSelectedMap({});
-                  }}
+                  className="btn-secondary"
+                  style={{ fontWeight: 800, padding: '7px 12px' }}
+                  title="Channel Options"
+                  onClick={() => setShowChannelOptions(true)}
                 >
-                  {selectionMode ? 'Exit Select' : '☑ Select Multiple'}
+                  ⋮
                 </button>
               </div>
             </div>
@@ -1917,6 +1920,122 @@ export default function App() {
                 Open Logs
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Channel Options Modal (matches Android showChannelOptionsMenu) */}
+      {showChannelOptions && activeChannel && (
+        <div className="modal-backdrop" onClick={() => setShowChannelOptions(false)}>
+          <div className="modal-card" style={{ width: 'min(480px, 100%)' }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ fontWeight: 700, fontSize: 17, marginBottom: 2 }}>Channel Options</div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 14 }}>
+              {activeTopic ? `${activeChannel.title} / ${activeTopic.title}` : activeChannel.title}
+            </div>
+
+            <div
+              className="sheet-action"
+              onClick={async () => {
+                setShowChannelOptions(false);
+                if (!activeChannel.chatId) return;
+                setChannelSearch('');
+                setLoading(true);
+                try {
+                  const res = await window.teleflix.fetchChannelMedia(
+                    activeChannel.chatId,
+                    0,
+                    80,
+                    activeTopic?.topicId || 0,
+                    ''
+                  );
+                  setChannelItems(res.items);
+                  setLastMsgId(res.lastMessageId);
+                  setHasMore(res.hasMore);
+                } finally {
+                  setLoading(false);
+                }
+              }}
+            >
+              <div className="action-icon" style={{ background: 'rgba(52,199,89,0.18)', color: '#4ade80' }}>🔄</div>
+              <div>
+                <div style={{ fontWeight: 600 }}>Refresh Channel</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Fetch newest & latest video files</div>
+              </div>
+            </div>
+
+            <div
+              className="sheet-action"
+              onClick={async () => {
+                setShowChannelOptions(false);
+                if (!activeChannel.chatId) return;
+                setLoading(true);
+                try {
+                  const res = await window.teleflix.fetchFromBeginning(activeChannel.chatId, activeTopic?.topicId || 0);
+                  setChannelItems(res.items);
+                  setLastMsgId(res.lastMessageId);
+                  setHasMore(res.hasMore);
+                  showToast('Jumped to oldest messages');
+                } finally {
+                  setLoading(false);
+                }
+              }}
+            >
+              <div className="action-icon" style={{ background: 'rgba(255,59,48,0.18)', color: '#f87171' }}>🔖</div>
+              <div>
+                <div style={{ fontWeight: 600 }}>Go to the Beginning</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Jump to the oldest messages in this channel</div>
+              </div>
+            </div>
+
+            <div
+              className="sheet-action"
+              onClick={async () => {
+                setShowChannelOptions(false);
+                if (!activeChannel.chatId) return;
+                const pins = await window.teleflix.fetchPinnedMedia(activeChannel.chatId, activeTopic?.topicId || 0);
+                setPinnedItems(pins);
+              }}
+            >
+              <div className="action-icon" style={{ background: 'rgba(175,82,222,0.2)', color: '#c084fc' }}>📌</div>
+              <div>
+                <div style={{ fontWeight: 600 }}>Pinned Messages (Video)</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>View pinned video messages directly</div>
+              </div>
+            </div>
+
+            <div
+              className="sheet-action"
+              onClick={() => {
+                setShowChannelOptions(false);
+                setSelectionMode((prev) => !prev);
+                setSelectedMap({});
+              }}
+            >
+              <div className="action-icon" style={{ background: 'rgba(59,130,246,0.2)', color: '#60a5fa' }}>☑</div>
+              <div>
+                <div style={{ fontWeight: 600 }}>{selectionMode ? 'Exit Multi-Select' : 'Select Multiple Videos'}</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Pick multiple videos to batch download</div>
+              </div>
+            </div>
+
+            <button className="btn-secondary" style={{ width: '100%', marginTop: 6 }} onClick={() => setShowChannelOptions(false)}>Cancel</button>
+          </div>
+        </div>
+      )}
+
+      {/* Pinned Messages Modal */}
+      {pinnedItems !== null && (
+        <div className="modal-backdrop" onClick={() => setPinnedItems(null)}>
+          <div className="modal-card" style={{ width: 'min(720px, 100%)' }} onClick={(e) => e.stopPropagation()}>
+            <div className="subbar">
+              <div style={{ fontWeight: 700, fontSize: 17 }}>📌 Pinned Videos ({pinnedItems.length})</div>
+              <button className="btn-secondary" onClick={() => setPinnedItems(null)}>Close</button>
+            </div>
+            {pinnedItems.length === 0 ? (
+              <div className="empty-state">No pinned videos found in this channel.</div>
+            ) : (
+              <div className="video-grid">{pinnedItems.map((i) => renderCard(i, true))}</div>
+            )}
           </div>
         </div>
       )}

@@ -613,6 +613,117 @@ export class TdlibService extends EventEmitter {
     };
   }
 
+  async fetchPinnedMedia(
+    chatId: number,
+    topicId = 0,
+    thumbnailUrlBuilder: (fileId: number) => string,
+    streamUrlBuilder: (fileId: number, fileName: string, fileSize: number) => string,
+    mergedUrlBuilder?: (parts: TelegramVideoPart[], baseName: string) => string,
+    zipUrlBuilder?: (fileId: number, fileName: string, fileSize: number) => string
+  ): Promise<MediaItem[]> {
+    if (!this.client || this.status.state !== 'ready') return [];
+    const seen = new Set<number>();
+    const rawVideos: TelegramVideoPart[] = [];
+
+    try {
+      const req: Record<string, unknown> = {
+        _: 'searchChatMessages',
+        chat_id: chatId,
+        query: '',
+        from_message_id: 0,
+        offset: 0,
+        limit: 100,
+        filter: { _: 'searchMessagesFilterPinned' }
+      };
+      if (topicId > 0) req.topic_id = { _: 'messageTopicForum', forum_topic_id: topicId };
+      const res = await this.client.invoke(req);
+      for (const m of (res.messages as AnyTdClient[]) || []) {
+        if (!seen.has(m.id)) {
+          seen.add(m.id);
+          rawVideos.push(...this.extractVideosFromMessages(chatId, [m]));
+        }
+      }
+    } catch (err) {
+      this.logger.log('TDLib:Pinned', `searchChatMessages pinned error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    try {
+      const msg = await this.client.invoke({ _: 'getChatPinnedMessage', chat_id: chatId });
+      if (msg?.id && !seen.has(msg.id)) {
+        seen.add(msg.id);
+        rawVideos.push(...this.extractVideosFromMessages(chatId, [msg]));
+      }
+    } catch {
+      // Ignore if no pinned message
+    }
+
+    return this.mapGroupedToMediaItems(
+      chatId,
+      rawVideos,
+      thumbnailUrlBuilder,
+      streamUrlBuilder,
+      mergedUrlBuilder,
+      zipUrlBuilder
+    );
+  }
+
+  async fetchFromBeginning(
+    chatId: number,
+    topicId = 0,
+    thumbnailUrlBuilder: (fileId: number) => string,
+    streamUrlBuilder: (fileId: number, fileName: string, fileSize: number) => string,
+    mergedUrlBuilder?: (parts: TelegramVideoPart[], baseName: string) => string,
+    zipUrlBuilder?: (fileId: number, fileName: string, fileSize: number) => string
+  ): Promise<{ items: MediaItem[]; lastMessageId: number; hasMore: boolean }> {
+    if (!this.client || this.status.state !== 'ready') {
+      return { items: [], lastMessageId: 0, hasMore: false };
+    }
+
+    let messages: AnyTdClient[] = [];
+    try {
+      if (topicId > 0) {
+        const res = await this.client.invoke({
+          _: 'searchChatMessages',
+          chat_id: chatId,
+          topic_id: { _: 'messageTopicForum', forum_topic_id: topicId },
+          query: '',
+          from_message_id: 1,
+          offset: -99,
+          limit: 100,
+          filter: { _: 'searchMessagesFilterEmpty' }
+        });
+        messages = res.messages || [];
+      } else {
+        const res = await this.client.invoke({
+          _: 'getChatHistory',
+          chat_id: chatId,
+          from_message_id: 1,
+          offset: -99,
+          limit: 100,
+          only_local: false
+        });
+        messages = res.messages || [];
+      }
+    } catch (err) {
+      this.logger.log('TDLib:Beginning', `chat=${chatId} error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    // Oldest-first order
+    const oldestFirst = [...messages].reverse();
+    const videos = this.extractVideosFromMessages(chatId, oldestFirst);
+    const items = this.mapGroupedToMediaItems(
+      chatId,
+      videos,
+      thumbnailUrlBuilder,
+      streamUrlBuilder,
+      mergedUrlBuilder,
+      zipUrlBuilder
+    );
+    const lastMessageId = messages.length > 0 ? messages[messages.length - 1].id : 0;
+    this.logger.log('TDLib:Beginning', `chat=${chatId} topic=${topicId} -> ${items.length} media items`);
+    return { items, lastMessageId, hasMore: false };
+  }
+
   async searchMonitoredChannels(
     monitoredChannelIds: string[],
     title: string,
