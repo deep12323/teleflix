@@ -634,71 +634,80 @@ export class TdlibService extends EventEmitter {
 
     this.logger.log('Matcher', `Searching ${JSON.stringify(queries)} across ${targetChannels.length} channel(s)`);
 
+    // Match Android TelegramRepository.searchChannelMedia:
+    // Run ALL filters (default/empty, Document, Video) across ALL queries and MERGE results per channel!
+    const filters: Array<string | null> = [
+      null,
+      'searchMessagesFilterDocument',
+      'searchMessagesFilterVideo'
+    ];
+
     for (const ch of targetChannels) {
       if (!ch.chatId) continue;
-      let foundInChannel = false;
+      const chatId = ch.chatId;
+      const seenMsgIds = new Set<number>();
+      const collectedVideos: TelegramVideoPart[] = [];
 
-      for (const q of queries) {
-        if (foundInChannel) break;
-        for (const filterType of ['searchMessagesFilterVideo', 'searchMessagesFilterDocument', 'searchMessagesFilterEmpty'] as const) {
+      const searchTasks = queries.flatMap((q) =>
+        filters.map(async (filterType) => {
           try {
-            const res = await this.client.invoke({
+            const req: Record<string, unknown> = {
               _: 'searchChatMessages',
-              chat_id: ch.chatId,
+              chat_id: chatId,
               query: q,
               from_message_id: 0,
               offset: 0,
-              limit: 60,
-              filter: { _: filterType }
-            });
+              limit: 100
+            };
+            if (filterType) {
+              req.filter = { _: filterType };
+            }
+            const res = await this.client.invoke(req);
             const msgs: AnyTdClient[] = res.messages || [];
             if (msgs.length > 0) {
-              const videos = this.extractVideosFromMessages(ch.chatId, msgs);
-              const mapped = this.mapGroupedToMediaItems(
-                ch.chatId,
-                videos,
-                thumbnailUrlBuilder,
-                streamUrlBuilder,
-                mergedUrlBuilder,
-                zipUrlBuilder
-              );
-              if (mapped.length > 0) {
-                for (const it of mapped) candidates.push({ item: it, channelTitle: ch.title });
-                foundInChannel = true;
-                this.logger.log('Matcher', `"${ch.title}" (${filterType}, q="${q}") -> ${mapped.length} item(s)`);
-                break;
-              }
+              const fresh = msgs.filter((m) => {
+                if (seenMsgIds.has(m.id)) return false;
+                seenMsgIds.add(m.id);
+                return true;
+              });
+              collectedVideos.push(...this.extractVideosFromMessages(chatId, fresh));
             }
           } catch (err) {
-            this.logger.log('Matcher:ERR', `"${ch.title}" (${filterType}, q="${q}"): ${err instanceof Error ? err.message : String(err)}`);
+            this.logger.log('Matcher:ERR', `"${ch.title}" (${filterType || 'default'}, q="${q}"): ${err instanceof Error ? err.message : String(err)}`);
           }
-        }
-      }
+        })
+      );
 
-      // Fallback: if search returned nothing (e.g. non-indexed captions), scan recent 100 messages
-      if (!foundInChannel) {
+      await Promise.all(searchTasks);
+
+      // Fallback: if search returned nothing, scan recent 100 messages
+      if (collectedVideos.length === 0) {
         try {
           const hist = await this.client.invoke({
             _: 'getChatHistory',
-            chat_id: ch.chatId,
+            chat_id: chatId,
             from_message_id: 0,
             offset: 0,
             limit: 100,
             only_local: false
           });
-          const videos = this.extractVideosFromMessages(ch.chatId, hist.messages || []);
-          const mapped = this.mapGroupedToMediaItems(
-            ch.chatId,
-            videos,
-            thumbnailUrlBuilder,
-            streamUrlBuilder,
-            mergedUrlBuilder,
-            zipUrlBuilder
-          );
-          for (const it of mapped) candidates.push({ item: it, channelTitle: ch.title });
+          collectedVideos.push(...this.extractVideosFromMessages(chatId, hist.messages || []));
         } catch {
           // Ignore fallback errors
         }
+      }
+
+      if (collectedVideos.length > 0) {
+        const mapped = this.mapGroupedToMediaItems(
+          chatId,
+          collectedVideos,
+          thumbnailUrlBuilder,
+          streamUrlBuilder,
+          mergedUrlBuilder,
+          zipUrlBuilder
+        );
+        for (const it of mapped) candidates.push({ item: it, channelTitle: ch.title });
+        this.logger.log('Matcher', `"${ch.title}" -> ${mapped.length} merged stream(s) from ${collectedVideos.length} raw file(s)`);
       }
     }
 
