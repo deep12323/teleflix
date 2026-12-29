@@ -95,6 +95,7 @@ export interface AppSettings {
   preferredPlayer: 'auto' | 'mpv' | 'vlc' | 'system' | 'custom';
   customPlayerPath: string;
   alwaysResume: boolean;
+  autoClearCacheOnExit: boolean;
   launchOnStartup: boolean;
   runInBackground: boolean;
   monitoredChannels: string[];

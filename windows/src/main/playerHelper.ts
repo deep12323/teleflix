@@ -76,7 +76,8 @@ export async function launchExternalPlayer(
   startPositionMs: number,
   settings: AppSettings,
   logger: TeleflixLogger,
-  onProgress?: (positionMs: number, durationMs: number) => void
+  onProgress?: (positionMs: number, durationMs: number) => void,
+  onExit?: () => void
 ): Promise<{ launched: string }> {
   const players = detectPlayers(settings);
   const startSec = Math.max(0, Math.floor(startPositionMs / 1000));
@@ -125,8 +126,13 @@ export async function launchExternalPlayer(
           onProgress(Math.round(pos * 1000), dur ? Math.round(dur * 1000) : 0);
         }
       }, 4000);
-      child.on('exit', () => clearInterval(poll));
+      child.on('exit', () => {
+        clearInterval(poll);
+        onExit?.();
+      });
       setTimeout(() => clearInterval(poll), 6 * 60 * 60 * 1000);
+    } else if (onExit) {
+      child.on('exit', () => onExit());
     }
 
     child.unref();

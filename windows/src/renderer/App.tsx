@@ -1353,6 +1353,14 @@ export default function App() {
                 />
                 Always auto-resume playback without asking
               </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer', marginBottom: 6 }}>
+                <input
+                  type="checkbox"
+                  checked={settings.autoClearCacheOnExit ?? true}
+                  onChange={async (e) => setSettings(await window.teleflix.updateSettings({ autoClearCacheOnExit: e.target.checked }))}
+                />
+                Auto-clear stream cache when player exits
+              </label>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
                 <input
                   type="checkbox"

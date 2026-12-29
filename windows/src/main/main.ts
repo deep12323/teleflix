@@ -120,6 +120,12 @@ function registerIpc(): void {
       logger,
       (posMs, durMs) => {
         store.setResumePoint(item.id, posMs, durMs);
+      },
+      () => {
+        if (store.getSettings().autoClearCacheOnExit) {
+          logger.log('Cache', `Player exited for "${item.title}" — auto-clearing TDLib stream cache`);
+          void tdlib.clearCache();
+        }
       }
     );
     return { ...result, streamUrl };
