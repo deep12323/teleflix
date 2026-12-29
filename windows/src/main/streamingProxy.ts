@@ -17,11 +17,19 @@ export class StreamingProxy {
   private server: http.Server | null = null;
   private port = 0;
   private authToken = crypto.randomBytes(16).toString('hex');
-  private chunkSize = CHUNK_SIZE;
+  private prefetchMb = 32;
   private thumbInFlight = new Map<number, Promise<string | null>>();
   private fileLocks = new Map<number, Promise<unknown>>();
+  private lastPrefetchOffset = new Map<number, number>();
 
   constructor(private tdlib: TdlibService, private logger: TeleflixLogger) {}
+
+  setChunkSizeMb(mb: number): void {
+    const val = Number(mb);
+    this.prefetchMb = !val || val <= 0 ? 32 : val;
+    const label = this.prefetchMb >= 102400 ? 'Full Buffer' : `${this.prefetchMb} MB`;
+    this.logger.log('Proxy', `Pre-fetch RAM buffer set to ${label}`);
+  }
 
   private withFileLock<T>(fileId: number, fn: () => Promise<T>): Promise<T> {
     const prev = this.fileLocks.get(fileId) || Promise.resolve();
@@ -59,12 +67,6 @@ export class StreamingProxy {
     });
     this.thumbInFlight.set(fileId, p);
     return p;
-  }
-
-  setChunkSizeMb(mb: number): void {
-    const clamped = Math.max(1, Math.min(16, Math.round(mb || 1)));
-    this.chunkSize = clamped * 1024 * 1024;
-    this.logger.log('Proxy', `Pre-fetch buffer chunk size set to ${clamped} MB`);
   }
 
   async start(): Promise<number> {
@@ -135,15 +137,27 @@ export class StreamingProxy {
     return { start, end, isPartial };
   }
 
+  private triggerLookaheadPrefetch(fileId: number, offset: number): void {
+    const last = this.lastPrefetchOffset.get(fileId) ?? -1;
+    // Only refresh prefetch window if player jumped or moved far enough
+    if (last >= 0 && offset >= last && offset - last < Math.max(4 * 1024 * 1024, (this.prefetchMb * 1024 * 1024) / 3)) {
+      return;
+    }
+    this.lastPrefetchOffset.set(fileId, offset);
+    const limit = this.prefetchMb >= 102400 ? 0 : Math.max(CHUNK_SIZE, this.prefetchMb * 1024 * 1024);
+    void this.tdlib.downloadFileChunk(fileId, offset, limit, 16, false).catch(() => undefined);
+  }
+
   private async readTdChunk(fileId: number, offset: number, length: number): Promise<Buffer | null> {
+    this.triggerLookaheadPrefetch(fileId, offset);
     return this.withFileLock(fileId, async () => {
       let updated;
       try {
         updated = await this.tdlib.downloadFileChunk(fileId, offset, length, 32, true);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes('Canceled by another downloadFile')) {
-          // Benign preemption by a newer seek/range request; retry once quietly
+        if (msg.includes('Canceled by another downloadFile') || msg.includes('File download has failed')) {
+          // Benign preemption or cancel on player exit; retry once quietly
           await new Promise((r) => setTimeout(r, 120));
           try {
             updated = await this.tdlib.downloadFileChunk(fileId, offset, length, 32, true);
@@ -301,7 +315,7 @@ export class StreamingProxy {
           if (!seg) break;
           const localOffset = cursor - seg.start;
           const segRemaining = seg.size - localOffset;
-          const toRead = Math.min(this.chunkSize, end - cursor + 1, segRemaining);
+          const toRead = Math.min(CHUNK_SIZE, end - cursor + 1, segRemaining);
           const buf = await this.readTdChunk(seg.fileId, localOffset, toRead);
           if (!buf) break;
           if (!res.write(buf)) {
@@ -317,7 +331,7 @@ export class StreamingProxy {
       res.end('Not found');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes('Canceled by another downloadFile')) {
+      if (!msg.includes('Canceled by another downloadFile') && !msg.includes('File download has failed')) {
         this.logger.log('Proxy:ERR', msg);
       }
       if (!res.headersSent) res.writeHead(500);
@@ -347,7 +361,7 @@ export class StreamingProxy {
 
     let cursor = start;
     while (cursor <= end && !clientClosed) {
-      const toRead = Math.min(this.chunkSize, end - cursor + 1);
+      const toRead = Math.min(CHUNK_SIZE, end - cursor + 1);
       const buf = await this.readTdChunk(fileId, baseOffset + cursor, toRead);
       if (!buf) break;
       if (!res.write(buf)) {

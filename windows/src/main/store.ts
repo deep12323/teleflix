@@ -14,7 +14,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   alwaysResume: false,
   autoClearCacheOnExit: true,
   defaultOpenChannels: false,
-  prefetchBufferMb: 1,
+  prefetchBufferMb: 32,
   launchOnStartup: false,
   runInBackground: false,
   monitoredChannels: []

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AppSettings, AuthStatus, DownloadItem, EpisodeItem, LogEntry, MediaItem, SeriesMeta, StreamMatch } from './types';
 import teleflixLogo from './assets/teleflix_logo.png';
 
@@ -91,6 +91,7 @@ export default function App() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [cacheSizeBytes, setCacheSizeBytes] = useState<number>(0);
   const [toast, setToast] = useState<string | null>(null);
+  const lastLaunchRef = useRef<number>(0);
 
   // Login inputs
   const [apiIdInput, setApiIdInput] = useState('');
@@ -404,6 +405,9 @@ export default function App() {
   };
 
   const doLaunchPlay = async (item: MediaItem, startMs: number) => {
+    const now = Date.now();
+    if (now - lastLaunchRef.current < 1200) return;
+    lastLaunchRef.current = now;
     try {
       const res = await window.teleflix.playItem(item, startMs);
       setHistory(await window.teleflix.getWatchHistory());
@@ -1395,19 +1399,21 @@ export default function App() {
                 Open Monitored Channels as default page on launch
               </label>
               <div className="field" style={{ marginTop: 8, marginBottom: 8 }}>
-                <label>Pre-fetch RAM Buffer (Streaming Chunk Size)</label>
+                <label>Pre-fetch RAM Buffer (Look-Ahead Window)</label>
                 <select
-                  value={settings.prefetchBufferMb || 1}
+                  value={settings.prefetchBufferMb || 32}
                   onChange={async (e) => {
-                    const mb = parseInt(e.target.value, 10) || 1;
+                    const mb = parseInt(e.target.value, 10) || 32;
                     setSettings(await window.teleflix.updateSettings({ prefetchBufferMb: mb }));
                   }}
                 >
-                  <option value={1}>1 MB (Default — Fast Start)</option>
-                  <option value={2}>2 MB (Balanced)</option>
-                  <option value={4}>4 MB (Smooth HD)</option>
-                  <option value={8}>8 MB (High Bitrate / 4K)</option>
-                  <option value={16}>16 MB (Maximum Pre-fetch)</option>
+                  <option value={5}>5 MB (Low RAM)</option>
+                  <option value={10}>10 MB</option>
+                  <option value={20}>20 MB</option>
+                  <option value={32}>32 MB (Default — Same as Mobile)</option>
+                  <option value={50}>50 MB (Smooth 4K)</option>
+                  <option value={100}>100 MB (Ultra Smooth)</option>
+                  <option value={102400}>100 GB (Full Buffer)</option>
                 </select>
               </div>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
