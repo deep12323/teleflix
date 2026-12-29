@@ -515,7 +515,7 @@ export default function App() {
           {selectionMode ? (
             <div className={`check-circle ${isSelected ? 'checked' : ''}`}>{isSelected ? '✓' : ''}</div>
           ) : (
-            item.type === 'telegram_media' && (
+            (item.type === 'telegram_media' || item.type === 'history_group') && (
               <button
                 className="mini-btn"
                 title="Download"
@@ -1093,7 +1093,7 @@ export default function App() {
               </div>
             )}
 
-            {contextItem.type === 'telegram_media' && (
+            {(contextItem.type === 'telegram_media' || contextItem.type === 'history_group') && (
               <div className="sheet-action" onClick={() => { const t = contextItem; setContextItem(null); requestDownload(t); }}>
                 <div className="action-icon" style={{ background: 'rgba(34,197,94,0.2)', color: '#4ade80' }}>↓</div>
                 <div>

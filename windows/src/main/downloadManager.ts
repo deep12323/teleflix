@@ -264,14 +264,25 @@ export class DesktopDownloadManager extends EventEmitter {
           if (p.fileId) void this.tdlib.deleteFile(p.fileId);
         }
         this.emitUpdate();
-      } else if (item.fileId) {
+      } else if (item.fileId || (item.chatId && item.messageId)) {
+        let activeFileId = item.fileId || 0;
+        if (!activeFileId && item.chatId && item.messageId) {
+          const fresh = await this.tdlib.refreshMessageFile(item.chatId, item.messageId);
+          if (fresh) {
+            activeFileId = fresh.fileId;
+            item.fileId = fresh.fileId;
+            if (item.totalBytes <= 0 && fresh.fileSize > 0) item.totalBytes = fresh.fileSize;
+          }
+        }
+        if (!activeFileId) throw new Error('Could not resolve TDLib file ID');
+
         const part: TelegramVideoPart = {
           messageId: item.messageId || 0,
           chatId: item.chatId || 0,
           fileName: item.fileName,
           fileSize: item.totalBytes,
           duration: 0,
-          fileId: item.fileId,
+          fileId: activeFileId,
           mimeType: 'application/octet-stream'
         };
         const localPath = await this.downloadSinglePart(item, part, 0);
@@ -282,7 +293,7 @@ export class DesktopDownloadManager extends EventEmitter {
         item.downloadedBytes = item.totalBytes;
         item.speedBytesPerSec = 0;
         this.logger.log('Download', `Completed: ${item.outputPath} — purging TDLib cache copy`);
-        void this.tdlib.deleteFile(item.fileId);
+        void this.tdlib.deleteFile(activeFileId);
         this.emitUpdate();
       } else {
         throw new Error('Missing TDLib file ID');
@@ -304,10 +315,19 @@ export class DesktopDownloadManager extends EventEmitter {
   ): Promise<string | null> {
     let lastBytes = 0;
     let lastTime = Date.now();
-    await this.tdlib.downloadFileChunk(part.fileId, 0, 0, 16, false);
+    let activeFileId = part.fileId;
+    if (part.chatId && part.messageId) {
+      try {
+        await this.tdlib.getFile(activeFileId);
+      } catch {
+        const fresh = await this.tdlib.refreshMessageFile(part.chatId, part.messageId);
+        if (fresh) activeFileId = fresh.fileId;
+      }
+    }
+    await this.tdlib.downloadFileChunk(activeFileId, 0, 0, 16, false);
 
     while (!this.pausedOrCancelled.has(item.id)) {
-      const info = await this.tdlib.getFile(part.fileId);
+      const info = await this.tdlib.getFile(activeFileId);
       const downloaded = info.local?.downloaded_size || 0;
       const now = Date.now();
       const dt = Math.max(0.25, (now - lastTime) / 1000);

@@ -624,6 +624,31 @@ export class TdlibService extends EventEmitter {
     return await this.client.invoke({ _: 'getFile', file_id: fileId });
   }
 
+  async refreshMessageFile(chatId: number, messageId: number): Promise<{ fileId: number; fileSize: number; fileName: string } | null> {
+    if (!this.client || !chatId || !messageId) return null;
+    try {
+      const msg = await this.client.invoke({ _: 'getMessage', chat_id: chatId, message_id: messageId });
+      const content = msg?.content;
+      if (content?._ === 'messageVideo' && content.video?.video?.id) {
+        return {
+          fileId: content.video.video.id,
+          fileSize: content.video.video.size || content.video.video.expected_size || 0,
+          fileName: content.video.file_name || ''
+        };
+      }
+      if (content?._ === 'messageDocument' && content.document?.document?.id) {
+        return {
+          fileId: content.document.document.id,
+          fileSize: content.document.document.size || content.document.document.expected_size || 0,
+          fileName: content.document.file_name || ''
+        };
+      }
+    } catch (err) {
+      this.logger.log('TDLib:Refresh', `getMessage(${chatId}, ${messageId}) failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    return null;
+  }
+
   async downloadFileChunk(
     fileId: number,
     offset: number,
