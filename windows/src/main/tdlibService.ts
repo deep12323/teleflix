@@ -1259,7 +1259,7 @@ export class TdlibService extends EventEmitter {
     const before = this.getDirSize(filesDir);
     if (before <= 0) return { freedBytes: 0 };
 
-    const preserve = new Set<string>(['thumbnails', 'profile_photos', 'stickers']);
+    const preserve = new Set<string>(['thumbnails', 'profile_photos', 'stickers', 'photos']);
     const failed = this.deleteDirContents(filesDir, preserve);
     const after = this.getDirSize(filesDir);
     const freed = Math.max(0, before - after);
@@ -1273,6 +1273,14 @@ export class TdlibService extends EventEmitter {
   getCacheSizeBytes(): number {
     const filesDir = path.join(app.getPath('userData'), 'tdlib', 'files');
     return this.getDirSize(filesDir);
+  }
+
+  getStorageBreakdown(): { tdlibFilesBytes: number; tdlibDbBytes: number } {
+    const tdRoot = path.join(app.getPath('userData'), 'tdlib');
+    return {
+      tdlibFilesBytes: this.getDirSize(path.join(tdRoot, 'files')),
+      tdlibDbBytes: this.getDirSize(path.join(tdRoot, 'db'))
+    };
   }
 
   async clearCache(clearPosters = true): Promise<{ freedBytes: number }> {
@@ -1307,7 +1315,7 @@ export class TdlibService extends EventEmitter {
     }
 
     // Safely purge physical files inside tdlib/files while ALWAYS preserving tdlib/db
-    const preserve = clearPosters ? new Set<string>() : new Set<string>(['thumbnails', 'profile_photos', 'stickers']);
+    const preserve = clearPosters ? new Set<string>() : new Set<string>(['thumbnails', 'profile_photos', 'stickers', 'photos']);
     const failed = this.deleteDirContents(filesDir, preserve);
 
     const after = this.getDirSize(filesDir);

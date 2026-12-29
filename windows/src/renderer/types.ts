@@ -120,6 +120,7 @@ export interface TeleflixApi {
   sendPassword: (password: string) => Promise<AuthStatus>;
   logout: () => Promise<void>;
   getCacheSize: () => Promise<number>;
+  getStorageBreakdown: () => Promise<{ cacheBytes: number; tdlibDbBytes: number }>;
   clearCache: (clearPosters?: boolean) => Promise<{ freedBytes: number }>;
   probeZipCompression: (fileId: number, totalSize?: number) => Promise<number>;
   onAuthStatus: (cb: (status: AuthStatus) => void) => () => void;

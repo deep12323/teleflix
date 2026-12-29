@@ -1,5 +1,5 @@
 import path from 'path';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, session, shell } from 'electron';
 import { LocalStore } from './store';
 import { TdlibService } from './tdlibService';
 import { StreamingProxy } from './streamingProxy';
@@ -63,7 +63,23 @@ function registerIpc(): void {
   ipcMain.handle('auth:password', (_, password: string) => tdlib.sendPassword(password));
   ipcMain.handle('auth:logout', () => tdlib.logout());
   ipcMain.handle('tdlib:cache-size', () => tdlib.getCacheSizeBytes());
-  ipcMain.handle('tdlib:clear-cache', (_, clearPosters = true) => tdlib.clearCache(clearPosters));
+  ipcMain.handle('tdlib:storage-breakdown', async () => {
+    const td = tdlib.getStorageBreakdown();
+    const chromiumCacheBytes = await session.defaultSession.getCacheSize().catch(() => 0);
+    return {
+      cacheBytes: td.tdlibFilesBytes + chromiumCacheBytes,
+      tdlibDbBytes: td.tdlibDbBytes
+    };
+  });
+  ipcMain.handle('tdlib:clear-cache', async (_, clearPosters = true) => {
+    const res = await tdlib.clearCache(clearPosters);
+    if (clearPosters) {
+      const chromeBefore = await session.defaultSession.getCacheSize().catch(() => 0);
+      await session.defaultSession.clearCache().catch(() => undefined);
+      return { freedBytes: res.freedBytes + chromeBefore };
+    }
+    return res;
+  });
   ipcMain.handle('proxy:probe-zip', (_, fileId: number, totalSize = 0) => proxy.probeZipCompression(fileId, totalSize));
 
   ipcMain.handle('telegram:channels', () => tdlib.listChannels((fileId) => proxy.getThumbnailUrl(fileId)));

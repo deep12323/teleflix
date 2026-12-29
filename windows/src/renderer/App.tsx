@@ -12,7 +12,9 @@ function fmtBytes(bytes = 0): string {
   if (!bytes || bytes <= 0) return '0 MB';
   const gb = bytes / (1024 * 1024 * 1024);
   if (gb >= 1) return `${gb.toFixed(2)} GB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 0.1) return `${mb.toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
 function fmtTime(ms: number): string {
@@ -100,6 +102,7 @@ export default function App() {
   const [showLogs, setShowLogs] = useState(false);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [cacheSizeBytes, setCacheSizeBytes] = useState<number>(0);
+  const [tdlibDbBytes, setTdlibDbBytes] = useState<number>(0);
   const [toast, setToast] = useState<string | null>(null);
   const lastLaunchRef = useRef<number>(0);
 
@@ -180,7 +183,10 @@ export default function App() {
 
   useEffect(() => {
     if (!showSettings) return;
-    void window.teleflix.getCacheSize().then(setCacheSizeBytes);
+    void window.teleflix.getStorageBreakdown().then((b) => {
+      setCacheSizeBytes(b.cacheBytes);
+      setTdlibDbBytes(b.tdlibDbBytes);
+    });
   }, [showSettings]);
 
   useEffect(() => {
@@ -1997,14 +2003,16 @@ export default function App() {
             <div style={{ padding: 14, borderRadius: 14, background: 'var(--card)', border: '1px solid var(--stroke)', marginBottom: 12 }}>
               <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>🧹 App Cache, Storage & Watch History</div>
               <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 10 }}>
-                Current TDLib media & poster cache: <b style={{ color: '#fff' }}>{fmtBytes(cacheSizeBytes)}</b> (session login DB is always preserved)
+                Cache: <b style={{ color: '#fff' }}>{fmtBytes(cacheSizeBytes)}</b>  •  TDLib Data: <b style={{ color: '#fff' }}>{fmtBytes(tdlibDbBytes)}</b>
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button
                   className="btn-secondary"
                   onClick={async () => {
                     const res = await window.teleflix.clearCache(false);
-                    setCacheSizeBytes(await window.teleflix.getCacheSize());
+                    const b = await window.teleflix.getStorageBreakdown();
+                    setCacheSizeBytes(b.cacheBytes);
+                    setTdlibDbBytes(b.tdlibDbBytes);
                     showToast(`Cleared ${fmtBytes(res.freedBytes)} video cache (posters kept)`);
                   }}
                 >
@@ -2014,8 +2022,10 @@ export default function App() {
                   className="btn-secondary"
                   onClick={async () => {
                     const res = await window.teleflix.clearCache(true);
-                    setCacheSizeBytes(await window.teleflix.getCacheSize());
-                    showToast(`Cleared ${fmtBytes(res.freedBytes)} TDLib cache`);
+                    const b = await window.teleflix.getStorageBreakdown();
+                    setCacheSizeBytes(b.cacheBytes);
+                    setTdlibDbBytes(b.tdlibDbBytes);
+                    showToast(`Cleared ${fmtBytes(res.freedBytes)} cache & posters`);
                   }}
                 >
                   Clear All Cache & Posters
