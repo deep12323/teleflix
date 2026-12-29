@@ -1,6 +1,6 @@
 {
   "name": "teleflix-windows",
-  "version": "1.0.46",
+  "version": "1.0.47",
   "description": "Teleflix Desktop for Windows — TDLib streaming, discovery, and batch downloader",
   "main": "dist-main/main.js",
   "author": "Teleflix",

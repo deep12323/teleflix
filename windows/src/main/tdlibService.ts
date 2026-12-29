@@ -102,7 +102,7 @@ export class TdlibService extends EventEmitter {
         useSecretChats: false,
         systemLanguageCode: 'en',
         deviceModel: 'Teleflix Windows',
-        applicationVersion: '1.0.45'
+        applicationVersion: '1.0.47'
       });
 
       this.client.on('error', (err: Error) => {
