@@ -68,6 +68,7 @@ export default function App() {
   const [searchTelegramVideos, setSearchTelegramVideos] = useState<MediaItem[]>([]);
   const [searchTelegramChannels, setSearchTelegramChannels] = useState<MediaItem[]>([]);
   const [searchFilter, setSearchFilter] = useState<'all' | 'movies' | 'series' | 'videos' | 'channels'>('all');
+  const [openedFromSearch, setOpenedFromSearch] = useState(false);
 
   // Multi-select batch download state
   const [selectionMode, setSelectionMode] = useState(false);
@@ -201,6 +202,7 @@ export default function App() {
     setTab(mode);
     setSelectedGenre('All');
     setSearchResults(null);
+    setOpenedFromSearch(false);
     setSeeAllCatalog(null);
     setSelectionMode(false);
     setSelectedMap({});
@@ -238,6 +240,7 @@ export default function App() {
   const openChannelsTab = async () => {
     setTab('channels');
     setSearchResults(null);
+    setOpenedFromSearch(false);
     setSeeAllCatalog(null);
     setSelectionMode(false);
     setSelectedMap({});
@@ -366,6 +369,7 @@ export default function App() {
     const q = searchQuery.trim();
     if (!q) {
       setSearchResults(null);
+      setOpenedFromSearch(false);
       setSearchTelegramVideos([]);
       setSearchTelegramChannels([]);
       return;
@@ -385,6 +389,7 @@ export default function App() {
           ? channels.filter((c) => c.title.toLowerCase().includes(qLower) || c.id.includes(qLower))
           : [];
       setSearchResults(cinemetaRes);
+      setOpenedFromSearch(false);
       setSearchTelegramVideos(tgMatches.map((m) => m.item));
       setSearchTelegramChannels(chMatches);
       setSeeAllCatalog(null);
@@ -717,7 +722,7 @@ export default function App() {
 
       <main className="content" onScroll={handleContentScroll}>
         {/* Unified Search results (matches Android SearchActivity: Movies + TV Shows + Telegram Videos + Channels with See All) */}
-        {searchResults !== null && (() => {
+        {searchResults !== null && !openedFromSearch && (() => {
           const movieResults = searchResults.filter((i) => i.type === 'movie');
           const seriesResults = searchResults.filter((i) => i.type === 'series');
           const totalSearchCount = searchResults.length + searchTelegramVideos.length + searchTelegramChannels.length;
@@ -773,7 +778,7 @@ export default function App() {
                   </div>
                   <div className="channel-list">
                     {visibleChannels.map((ch) => (
-                      <div key={ch.id} className="channel-card" onClick={() => { setSearchResults(null); setTab('channels'); void openChannel(ch); }}>
+                      <div key={ch.id} className="channel-card" onClick={() => { setOpenedFromSearch(true); setTab('channels'); void openChannel(ch); }}>
                         {ch.posterUrl ? (
                           <img src={ch.posterUrl} alt={ch.title} style={{ width: 40, height: 40, borderRadius: 10, objectFit: 'cover', flexShrink: 0 }} />
                         ) : (
@@ -1019,7 +1024,16 @@ export default function App() {
           <>
             <div className="subbar">
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <button className="btn-secondary" onClick={() => { setActiveChannel(null); setTopics([]); }}>← Channels</button>
+                <button
+                  className="btn-secondary"
+                  onClick={() => {
+                    setActiveChannel(null);
+                    setTopics([]);
+                    if (openedFromSearch) setOpenedFromSearch(false);
+                  }}
+                >
+                  ← {openedFromSearch ? 'Search' : 'Channels'}
+                </button>
                 <div className="subbar-title">{activeChannel.title} — Topics ({topics.length})</div>
               </div>
             </div>
@@ -1050,12 +1064,13 @@ export default function App() {
                       setChannelItems([]);
                     } else {
                       setActiveChannel(null);
+                      if (openedFromSearch) setOpenedFromSearch(false);
                     }
                     setSelectionMode(false);
                     setSelectedMap({});
                   }}
                 >
-                  ← {activeTopic ? 'Topics' : 'Channels'}
+                  ← {activeTopic ? 'Topics' : (openedFromSearch ? 'Search' : 'Channels')}
                 </button>
                 <div className="subbar-title">{activeTopic ? `${activeChannel.title} / ${activeTopic.title}` : activeChannel.title}</div>
               </div>
