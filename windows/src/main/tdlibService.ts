@@ -1275,8 +1275,23 @@ export class TdlibService extends EventEmitter {
     return this.getDirSize(filesDir);
   }
 
-  getStorageBreakdown(): { tdlibFilesBytes: number; tdlibDbBytes: number } {
+  async getStorageBreakdown(): Promise<{ tdlibFilesBytes: number; tdlibDbBytes: number }> {
     const tdRoot = path.join(app.getPath('userData'), 'tdlib');
+    // Use TDLib's getStorageStatisticsFast to report TRUE downloaded bytes
+    // (on Windows NTFS, fs.statSync().size reports the FULL sparse file size — e.g. 4 GB even when only 32 MB is downloaded!)
+    if (this.client && this.status.state === 'ready') {
+      try {
+        const stats = await this.client.invoke({ _: 'getStorageStatisticsFast' });
+        if (typeof stats?.files_size === 'number') {
+          return {
+            tdlibFilesBytes: stats.files_size,
+            tdlibDbBytes: typeof stats.database_size === 'number' ? stats.database_size : this.getDirSize(path.join(tdRoot, 'db'))
+          };
+        }
+      } catch (err) {
+        this.logger.log('TDLib:Cache', `getStorageStatisticsFast failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
     return {
       tdlibFilesBytes: this.getDirSize(path.join(tdRoot, 'files')),
       tdlibDbBytes: this.getDirSize(path.join(tdRoot, 'db'))
@@ -1285,7 +1300,8 @@ export class TdlibService extends EventEmitter {
 
   async clearCache(clearPosters = true): Promise<{ freedBytes: number }> {
     const filesDir = path.join(app.getPath('userData'), 'tdlib', 'files');
-    const before = this.getDirSize(filesDir);
+    const beforeStats = await this.getStorageBreakdown();
+    const before = beforeStats.tdlibFilesBytes;
 
     if (this.client && this.status.state === 'ready') {
       try {
@@ -1317,7 +1333,8 @@ export class TdlibService extends EventEmitter {
     const preserve = clearPosters ? new Set<string>() : new Set<string>(['thumbnails', 'profile_photos', 'stickers', 'photos']);
     const failed = this.deleteDirContents(filesDir, preserve);
 
-    const after = this.getDirSize(filesDir);
+    const afterStats = await this.getStorageBreakdown();
+    const after = afterStats.tdlibFilesBytes;
     const freed = Math.max(0, before - after);
     this.logger.log(
       'TDLib:Cache',

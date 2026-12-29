@@ -64,7 +64,7 @@ function registerIpc(): void {
   ipcMain.handle('auth:logout', () => tdlib.logout());
   ipcMain.handle('tdlib:cache-size', () => tdlib.getCacheSizeBytes());
   ipcMain.handle('tdlib:storage-breakdown', async () => {
-    const td = tdlib.getStorageBreakdown();
+    const td = await tdlib.getStorageBreakdown();
     const chromiumCacheBytes = await session.defaultSession.getCacheSize().catch(() => 0);
     return {
       cacheBytes: td.tdlibFilesBytes + chromiumCacheBytes,
