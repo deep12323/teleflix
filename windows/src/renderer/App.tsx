@@ -91,6 +91,7 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [showChannelPicker, setShowChannelPicker] = useState(false);
   const [showChannelOptions, setShowChannelOptions] = useState(false);
+  const [showChannelSearch, setShowChannelSearch] = useState(false);
   const [pinnedItems, setPinnedItems] = useState<MediaItem[] | null>(null);
   const [pickerSearch, setPickerSearch] = useState('');
   const [pickerFilter, setPickerFilter] = useState<'All' | 'Channel' | 'Forum' | 'Group' | 'Bot' | 'Chat' | 'Archived'>('All');
@@ -162,6 +163,7 @@ export default function App() {
         setShowSettings(false);
         setShowChannelPicker(false);
         setShowChannelOptions(false);
+        setShowChannelSearch(false);
         setPinnedItems(null);
         setShowLogs(false);
       }
@@ -561,6 +563,7 @@ export default function App() {
     return (
       <div
         key={item.id}
+        data-media-id={item.id}
         className={`media-card ${selectionMode && isSelected ? 'selected' : ''}`}
         onClick={() => void handleCardClick(item)}
         onContextMenu={(e) => {
@@ -1989,6 +1992,20 @@ export default function App() {
 
             <div
               className="sheet-action"
+              onClick={() => {
+                setShowChannelOptions(false);
+                setShowChannelSearch(true);
+              }}
+            >
+              <div className="action-icon" style={{ background: 'rgba(0,122,255,0.2)', color: '#60a5fa' }}>🔍</div>
+              <div>
+                <div style={{ fontWeight: 600 }}>Search This Channel</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Search video & audio files in this channel</div>
+              </div>
+            </div>
+
+            <div
+              className="sheet-action"
               onClick={async () => {
                 setShowChannelOptions(false);
                 if (!activeChannel.chatId) return;
@@ -1998,8 +2015,8 @@ export default function App() {
             >
               <div className="action-icon" style={{ background: 'rgba(175,82,222,0.2)', color: '#c084fc' }}>📌</div>
               <div>
-                <div style={{ fontWeight: 600 }}>Pinned Messages (Video)</div>
-                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>View pinned video messages directly</div>
+                <div style={{ fontWeight: 600 }}>Pinned Messages (Video / Audio)</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Jump to pinned video & audio messages</div>
               </div>
             </div>
 
@@ -2023,18 +2040,137 @@ export default function App() {
         </div>
       )}
 
-      {/* Pinned Messages Modal */}
+      {/* Search This Channel Modal */}
+      {showChannelSearch && activeChannel && (
+        <div className="modal-backdrop" onClick={() => setShowChannelSearch(false)}>
+          <div className="modal-card" style={{ width: 'min(460px, 100%)' }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 12 }}>
+              🔍 Search in {activeTopic?.title || activeChannel.title}
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const q = channelSearch.trim();
+                if (!q || !activeChannel.chatId) return;
+                setShowChannelSearch(false);
+                setLoading(true);
+                try {
+                  const res = await window.teleflix.fetchChannelMedia(
+                    activeChannel.chatId,
+                    0,
+                    100,
+                    activeTopic?.topicId || 0,
+                    q
+                  );
+                  setChannelItems(res.items);
+                  setLastMsgId(res.lastMessageId);
+                  setHasMore(false);
+                  showToast(res.items.length > 0 ? `Found ${res.items.length} result(s) for "${q}"` : `No results matching "${q}"`);
+                } finally {
+                  setLoading(false);
+                }
+              }}
+              style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+            >
+              <input
+                className="text-input"
+                autoFocus
+                placeholder="Enter keyword, movie name, episode..."
+                value={channelSearch}
+                onChange={(e) => setChannelSearch(e.target.value)}
+              />
+              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                {channelSearch && (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={async () => {
+                      setChannelSearch('');
+                      setShowChannelSearch(false);
+                      await openChannel(activeChannel, activeTopic || undefined);
+                    }}
+                  >
+                    Clear Search
+                  </button>
+                )}
+                <button type="button" className="btn-secondary" onClick={() => setShowChannelSearch(false)}>Cancel</button>
+                <button type="submit" className="btn-primary">Search Channel</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Pinned Messages Modal (matches Android list picker — jumps to message in channel) */}
       {pinnedItems !== null && (
         <div className="modal-backdrop" onClick={() => setPinnedItems(null)}>
-          <div className="modal-card" style={{ width: 'min(720px, 100%)' }} onClick={(e) => e.stopPropagation()}>
+          <div className="modal-card" style={{ width: 'min(640px, 100%)', maxHeight: '84vh', display: 'flex', flexDirection: 'column' }} onClick={(e) => e.stopPropagation()}>
             <div className="subbar">
-              <div style={{ fontWeight: 700, fontSize: 17 }}>📌 Pinned Videos ({pinnedItems.length})</div>
+              <div style={{ fontWeight: 700, fontSize: 17 }}>
+                📌 Pinned Messages in {activeTopic?.title || activeChannel?.title || 'Channel'} ({pinnedItems.length})
+              </div>
               <button className="btn-secondary" onClick={() => setPinnedItems(null)}>Close</button>
             </div>
             {pinnedItems.length === 0 ? (
-              <div className="empty-state">No pinned videos found in this channel.</div>
+              <div className="empty-state">No pinned video or audio messages found in this channel.</div>
             ) : (
-              <div className="video-grid">{pinnedItems.map((i) => renderCard(i, true))}</div>
+              <div style={{ overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+                {pinnedItems.map((i) => {
+                  const isAudio = (i.mimeType || '').startsWith('audio/') || /\.(mp3|flac|aac|ogg|opus|wav|wma|m4a|alac|aiff|ape|wv)$/i.test(i.originalFileName || i.title);
+                  const sizeMb = i.fileSize ? `${(i.fileSize / 1048576).toFixed(1)} MB` : '';
+                  const sub = [isAudio ? 'Audio' : (i.parts && i.parts.length > 1 ? `Split Pack (${i.parts.length} parts)` : 'Video'), sizeMb].filter(Boolean).join(' • ');
+                  return (
+                    <div
+                      key={i.id}
+                      className="sheet-action"
+                      style={{ padding: 10, borderRadius: 12 }}
+                      onClick={async () => {
+                        setPinnedItems(null);
+                        if (!activeChannel?.chatId) return;
+                        const targetMsgId = i.messageId || i.parts?.[0]?.messageId || 0;
+                        if (!targetMsgId) return;
+                        setLoading(true);
+                        try {
+                          const res = await window.teleflix.fetchMediaAroundMessage(
+                            activeChannel.chatId,
+                            targetMsgId,
+                            activeTopic?.topicId || 0
+                          );
+                          if (res.items.length > 0) {
+                            setChannelItems(res.items);
+                            setLastMsgId(res.lastMessageId);
+                            setHasMore(res.hasMore);
+                            setChannelSearch('');
+                            showToast('Jumped to pinned message 📌');
+                            setTimeout(() => {
+                              const el = document.querySelector(`[data-media-id="${CSS.escape(i.id)}"]`);
+                              el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                            }, 120);
+                          } else {
+                            showToast('Could not locate pinned message in list');
+                          }
+                        } finally {
+                          setLoading(false);
+                        }
+                      }}
+                    >
+                      <div style={{ width: 4, alignSelf: 'stretch', borderRadius: 2, background: isAudio ? '#34d399' : '#c084fc' }} />
+                      {i.posterUrl ? (
+                        <img src={i.posterUrl} alt="" style={{ width: 48, height: 48, objectFit: 'cover', borderRadius: 10, flexShrink: 0 }} />
+                      ) : (
+                        <div style={{ width: 48, height: 48, borderRadius: 10, background: '#252a38', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                          {isAudio ? '🎵' : '🎬'}
+                        </div>
+                      )}
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontWeight: 700, fontSize: 13.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{i.title}</div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>{sub}</div>
+                      </div>
+                      <div style={{ color: 'var(--text-secondary)', fontSize: 20, fontWeight: 700, paddingLeft: 6 }}>›</div>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
         </div>

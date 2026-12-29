@@ -108,6 +108,19 @@ function registerIpc(): void {
       )
   );
   ipcMain.handle(
+    'telegram:around',
+    (_, chatId: number, targetMsgId: number, topicId = 0) =>
+      tdlib.fetchMediaAroundMessage(
+        chatId,
+        targetMsgId,
+        topicId,
+        (fileId) => proxy.getThumbnailUrl(fileId),
+        (fileId, fileName, fileSize) => proxy.getFileUrl(fileId, fileName, fileSize),
+        (parts, baseName) => proxy.getMergedUrl(parts, baseName),
+        (fileId, fileName, fileSize) => proxy.getZipUrl(fileId, fileName, fileSize)
+      )
+  );
+  ipcMain.handle(
     'telegram:search-streams',
     (_, title: string, year?: string, season?: number, episode?: number) =>
       tdlib.searchMonitoredChannels(

@@ -42,6 +42,12 @@ export const teleflixApi = {
     ipcRenderer.invoke('telegram:pinned', chatId, topicId),
   fetchFromBeginning: (chatId: number, topicId = 0): Promise<{ items: MediaItem[]; lastMessageId: number; hasMore: boolean }> =>
     ipcRenderer.invoke('telegram:beginning', chatId, topicId),
+  fetchMediaAroundMessage: (
+    chatId: number,
+    targetMsgId: number,
+    topicId = 0
+  ): Promise<{ items: MediaItem[]; lastMessageId: number; hasMore: boolean }> =>
+    ipcRenderer.invoke('telegram:around', chatId, targetMsgId, topicId),
   searchStreams: (
     title: string,
     year?: string,

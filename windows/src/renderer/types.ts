@@ -135,6 +135,11 @@ export interface TeleflixApi {
   ) => Promise<{ items: MediaItem[]; lastMessageId: number; hasMore: boolean }>;
   fetchPinnedMedia: (chatId: number, topicId?: number) => Promise<MediaItem[]>;
   fetchFromBeginning: (chatId: number, topicId?: number) => Promise<{ items: MediaItem[]; lastMessageId: number; hasMore: boolean }>;
+  fetchMediaAroundMessage: (
+    chatId: number,
+    targetMsgId: number,
+    topicId?: number
+  ) => Promise<{ items: MediaItem[]; lastMessageId: number; hasMore: boolean }>;
   searchStreams: (
     title: string,
     year?: string,

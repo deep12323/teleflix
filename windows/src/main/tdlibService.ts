@@ -758,6 +758,66 @@ export class TdlibService extends EventEmitter {
     return { items, lastMessageId, hasMore: false };
   }
 
+  async fetchMediaAroundMessage(
+    chatId: number,
+    targetMsgId: number,
+    topicId = 0,
+    thumbnailUrlBuilder: (fileId: number) => string,
+    streamUrlBuilder: (fileId: number, fileName: string, fileSize: number) => string,
+    mergedUrlBuilder?: (parts: TelegramVideoPart[], baseName: string) => string,
+    zipUrlBuilder?: (fileId: number, fileName: string, fileSize: number) => string
+  ): Promise<{ items: MediaItem[]; lastMessageId: number; hasMore: boolean }> {
+    if (!this.client || this.status.state !== 'ready' || !targetMsgId) {
+      return { items: [], lastMessageId: 0, hasMore: false };
+    }
+
+    let messages: AnyTdClient[] = [];
+    try {
+      if (topicId > 0) {
+        const res = await this.client.invoke({
+          _: 'searchChatMessages',
+          chat_id: chatId,
+          topic_id: { _: 'messageTopicForum', forum_topic_id: topicId },
+          query: '',
+          from_message_id: targetMsgId,
+          offset: -50,
+          limit: 100,
+          filter: { _: 'searchMessagesFilterEmpty' }
+        });
+        messages = res.messages || [];
+      } else {
+        const res = await this.client.invoke({
+          _: 'getChatHistory',
+          chat_id: chatId,
+          from_message_id: targetMsgId,
+          offset: -50,
+          limit: 100,
+          only_local: false
+        });
+        messages = res.messages || [];
+      }
+    } catch (err) {
+      this.logger.log(
+        'TDLib:Pinned',
+        `fetchMediaAroundMessage(${chatId}, ${targetMsgId}) error: ${err instanceof Error ? err.message : String(err)}`,
+        true
+      );
+    }
+
+    const videos = this.extractVideosFromMessages(chatId, messages);
+    const items = this.mapGroupedToMediaItems(
+      chatId,
+      videos,
+      thumbnailUrlBuilder,
+      streamUrlBuilder,
+      mergedUrlBuilder,
+      zipUrlBuilder
+    );
+    const lastMessageId = messages.length > 0 ? messages[messages.length - 1].id : 0;
+    this.logger.log('TDLib:Pinned', `around msg=${targetMsgId} chat=${chatId} -> ${items.length} media items`);
+    return { items, lastMessageId, hasMore: lastMessageId > 0 };
+  }
+
   async searchMonitoredChannels(
     monitoredChannelIds: string[],
     title: string,
