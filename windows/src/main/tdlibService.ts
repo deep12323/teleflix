@@ -436,6 +436,17 @@ export class TdlibService extends EventEmitter {
     return videos;
   }
 
+  private dedupeByNameAndSize(videos: TelegramVideoPart[], seen = new Set<string>()): TelegramVideoPart[] {
+    const out: TelegramVideoPart[] = [];
+    for (const v of videos) {
+      const key = `${v.fileName}__${v.fileSize}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(v);
+    }
+    return out;
+  }
+
   private mapGroupedToMediaItems(
     chatId: number,
     videos: TelegramVideoPart[],
@@ -444,7 +455,8 @@ export class TdlibService extends EventEmitter {
     mergedUrlBuilder?: (parts: TelegramVideoPart[], baseName: string) => string,
     zipUrlBuilder?: (fileId: number, fileName: string, fileSize: number) => string
   ): MediaItem[] {
-    const grouped = groupTelegramVideos(videos);
+    const uniqueVideos = this.dedupeByNameAndSize(videos);
+    const grouped = groupTelegramVideos(uniqueVideos);
     return grouped.map((g) => {
       const first = g.parts[0];
       const totalSize = g.parts.reduce((acc, p) => acc + (p.fileSize || 0), 0);
@@ -942,9 +954,10 @@ export class TdlibService extends EventEmitter {
       await Promise.all(chTasks);
     }
 
-    // 4. Group per-chat videos and score with exact Android TelegramSearchMatcher logic (effYear=null for series!)
+    // 4. Deduplicate by (fileName, fileSize) across all chats (matching Android), group per-chat, and score
+    const seenFileKeys = new Set<string>();
     const videosByChat = new Map<number, TelegramVideoPart[]>();
-    for (const v of rawVideos) {
+    for (const v of this.dedupeByNameAndSize(rawVideos, seenFileKeys)) {
       if (!videosByChat.has(v.chatId)) videosByChat.set(v.chatId, []);
       videosByChat.get(v.chatId)!.push(v);
     }
