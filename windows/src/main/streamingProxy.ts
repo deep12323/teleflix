@@ -18,8 +18,48 @@ export class StreamingProxy {
   private port = 0;
   private authToken = crypto.randomBytes(16).toString('hex');
   private chunkSize = CHUNK_SIZE;
+  private thumbInFlight = new Map<number, Promise<string | null>>();
+  private fileLocks = new Map<number, Promise<unknown>>();
 
   constructor(private tdlib: TdlibService, private logger: TeleflixLogger) {}
+
+  private withFileLock<T>(fileId: number, fn: () => Promise<T>): Promise<T> {
+    const prev = this.fileLocks.get(fileId) || Promise.resolve();
+    const next = prev.catch(() => undefined).then(fn);
+    this.fileLocks.set(
+      fileId,
+      next.finally(() => {
+        if (this.fileLocks.get(fileId) === next) {
+          this.fileLocks.delete(fileId);
+        }
+      })
+    );
+    return next;
+  }
+
+  private getThumbnailLocalPath(fileId: number): Promise<string | null> {
+    const existing = this.thumbInFlight.get(fileId);
+    if (existing) return existing;
+    const p = this.withFileLock(fileId, async () => {
+      try {
+        const file = await this.tdlib.downloadFileChunk(fileId, 0, 0, 16, true);
+        const lp = file.local?.path;
+        return lp && fs.existsSync(lp) ? lp : null;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('Canceled by another downloadFile')) {
+          const info = await this.tdlib.getFile(fileId).catch(() => null);
+          const lp = info?.local?.path;
+          return lp && fs.existsSync(lp) ? lp : null;
+        }
+        return null;
+      }
+    }).finally(() => {
+      this.thumbInFlight.delete(fileId);
+    });
+    this.thumbInFlight.set(fileId, p);
+    return p;
+  }
 
   setChunkSizeMb(mb: number): void {
     const clamped = Math.max(1, Math.min(16, Math.round(mb || 1)));
@@ -96,18 +136,36 @@ export class StreamingProxy {
   }
 
   private async readTdChunk(fileId: number, offset: number, length: number): Promise<Buffer | null> {
-    const updated = await this.tdlib.downloadFileChunk(fileId, offset, length, 32, true);
-    const localPath = updated.local?.path;
-    if (!localPath || !fs.existsSync(localPath)) return null;
-    const fd = fs.openSync(localPath, 'r');
-    try {
-      const buf = Buffer.allocUnsafe(length);
-      const bytesRead = fs.readSync(fd, buf, 0, length, offset);
-      if (bytesRead <= 0) return null;
-      return bytesRead === length ? buf : buf.subarray(0, bytesRead);
-    } finally {
-      fs.closeSync(fd);
-    }
+    return this.withFileLock(fileId, async () => {
+      let updated;
+      try {
+        updated = await this.tdlib.downloadFileChunk(fileId, offset, length, 32, true);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('Canceled by another downloadFile')) {
+          // Benign preemption by a newer seek/range request; retry once quietly
+          await new Promise((r) => setTimeout(r, 120));
+          try {
+            updated = await this.tdlib.downloadFileChunk(fileId, offset, length, 32, true);
+          } catch {
+            return null;
+          }
+        } else {
+          throw err;
+        }
+      }
+      const localPath = updated?.local?.path;
+      if (!localPath || !fs.existsSync(localPath)) return null;
+      const fd = fs.openSync(localPath, 'r');
+      try {
+        const buf = Buffer.allocUnsafe(length);
+        const bytesRead = fs.readSync(fd, buf, 0, length, offset);
+        if (bytesRead <= 0) return null;
+        return bytesRead === length ? buf : buf.subarray(0, bytesRead);
+      } finally {
+        fs.closeSync(fd);
+      }
+    });
   }
 
   private async findFirstZipStoreVideo(fileId: number, totalSize: number): Promise<ZipStoreEntry | null> {
@@ -152,9 +210,8 @@ export class StreamingProxy {
           res.end('Invalid thumbnail ID');
           return;
         }
-        const file = await this.tdlib.downloadFileChunk(fileId, 0, 0, 16, true);
-        const localPath = file.local?.path;
-        if (!localPath || !fs.existsSync(localPath)) {
+        const localPath = await this.getThumbnailLocalPath(fileId);
+        if (!localPath) {
           res.writeHead(404);
           res.end('Thumbnail unavailable');
           return;
@@ -259,9 +316,12 @@ export class StreamingProxy {
       res.writeHead(404);
       res.end('Not found');
     } catch (err) {
-      this.logger.log('Proxy:ERR', err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes('Canceled by another downloadFile')) {
+        this.logger.log('Proxy:ERR', msg);
+      }
       if (!res.headersSent) res.writeHead(500);
-      res.end('Streaming error');
+      if (!res.writableEnded) res.end('Streaming error');
     }
   }
 
