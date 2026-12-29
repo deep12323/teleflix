@@ -1115,10 +1115,7 @@ export default function App() {
             <div className="channel-list">
               {topics.map((t) => (
                 <div key={t.id} className="channel-card" onClick={() => void openTopic(t)}>
-                  <div>
-                    <div style={{ fontWeight: 700 }}>{t.title}</div>
-                    <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t.rating} • {t.overview}</div>
-                  </div>
+                  <div style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.title}</div>
                   <span style={{ color: 'var(--accent-blue)' }}>→</span>
                 </div>
               ))}
