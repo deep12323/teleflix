@@ -120,6 +120,7 @@ export interface TeleflixApi {
   logout: () => Promise<void>;
   getCacheSize: () => Promise<number>;
   clearCache: (clearPosters?: boolean) => Promise<{ freedBytes: number }>;
+  probeZipCompression: (fileId: number, totalSize?: number) => Promise<number>;
   onAuthStatus: (cb: (status: AuthStatus) => void) => () => void;
 
   listChannels: () => Promise<MediaItem[]>;

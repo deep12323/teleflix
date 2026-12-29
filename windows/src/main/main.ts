@@ -64,6 +64,7 @@ function registerIpc(): void {
   ipcMain.handle('auth:logout', () => tdlib.logout());
   ipcMain.handle('tdlib:cache-size', () => tdlib.getCacheSizeBytes());
   ipcMain.handle('tdlib:clear-cache', (_, clearPosters = true) => tdlib.clearCache(clearPosters));
+  ipcMain.handle('proxy:probe-zip', (_, fileId: number, totalSize = 0) => proxy.probeZipCompression(fileId, totalSize));
 
   ipcMain.handle('telegram:channels', () => tdlib.listChannels((fileId) => proxy.getThumbnailUrl(fileId)));
   ipcMain.handle('telegram:topics', (_, chatId: number) => tdlib.getForumTopics(chatId));

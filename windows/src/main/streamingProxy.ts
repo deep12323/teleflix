@@ -21,6 +21,7 @@ export class StreamingProxy {
   private thumbInFlight = new Map<number, Promise<string | null>>();
   private fileLocks = new Map<number, Promise<unknown>>();
   private lastPrefetchOffset = new Map<number, number>();
+  private zipMethodCache = new Map<number, number>();
 
   constructor(private tdlib: TdlibService, private logger: TeleflixLogger) {}
 
@@ -180,6 +181,29 @@ export class StreamingProxy {
         fs.closeSync(fd);
       }
     });
+  }
+
+  async probeZipCompression(fileId: number, totalSize = 0): Promise<number> {
+    if (!fileId) return -1;
+    const cached = this.zipMethodCache.get(fileId);
+    if (cached !== undefined) return cached;
+    try {
+      const info = totalSize > 0 ? { size: totalSize, expected_size: totalSize } : await this.tdlib.getFile(fileId);
+      const sz = info.size || info.expected_size || 0;
+      const header = await this.readTdChunk(fileId, 0, Math.min(4096, Math.max(64, sz)));
+      if (!header || header.length < 30) return -1;
+      let lhOffset = -1;
+      const firstSig = header.readUInt32LE(0);
+      if (firstSig === 0x04034b50) lhOffset = 0;
+      else if (firstSig === 0x08074b50 && header.length >= 34 && header.readUInt32LE(4) === 0x04034b50) lhOffset = 4;
+      if (lhOffset < 0) return -1;
+      const method = header.readUInt16LE(lhOffset + 8);
+      this.zipMethodCache.set(fileId, method);
+      this.logger.log('Proxy:ZIP', `probeZipCompression fileId=${fileId} method=${method}`);
+      return method;
+    } catch {
+      return -1;
+    }
   }
 
   private async findFirstZipStoreVideo(fileId: number, totalSize: number): Promise<ZipStoreEntry | null> {

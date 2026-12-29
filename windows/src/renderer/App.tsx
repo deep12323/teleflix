@@ -77,6 +77,7 @@ export default function App() {
   const [resumePrompt, setResumePrompt] = useState<{ item: MediaItem; positionMs: number } | null>(null);
   const [splitModal, setSplitModal] = useState<{ item: MediaItem; reverseOrder: boolean } | null>(null);
   const [partsPickerItem, setPartsPickerItem] = useState<MediaItem | null>(null);
+  const [compressedZipWarning, setCompressedZipWarning] = useState<{ item: MediaItem; method: number } | null>(null);
   const [detailsMeta, setDetailsMeta] = useState<SeriesMeta | null>(null);
   const [activeSeason, setActiveSeason] = useState<number>(1);
   const [streamMatches, setStreamMatches] = useState<StreamMatch[] | null>(null);
@@ -149,6 +150,7 @@ export default function App() {
         setInfoModal(null);
         setSplitModal(null);
         setPartsPickerItem(null);
+        setCompressedZipWarning(null);
         setResumePrompt(null);
         setDetailsMeta(null);
         setShowDownloads(false);
@@ -459,6 +461,16 @@ export default function App() {
       if (!isZip && item.parts && item.parts.length > 1) {
         setPartsPickerItem(item);
         return;
+      }
+      if (isZip) {
+        const probeId = item.parts?.[0]?.fileId || item.fileId || 0;
+        if (probeId > 0) {
+          const method = await window.teleflix.probeZipCompression(probeId, item.parts?.[0]?.fileSize || item.fileSize || 0);
+          if (method > 0) {
+            setCompressedZipWarning({ item, method });
+            return;
+          }
+        }
       }
       await launchPlayWithResumeCheck(item);
       return;
@@ -1239,6 +1251,74 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Compressed ZIP / Non-Streamable Archive Warning Dialog (matches Android) */}
+      {compressedZipWarning && (() => {
+        const { item, method } = compressedZipWarning;
+        const pc = item.parts?.length || 0;
+        const [methodName, descText] =
+          method === 8
+            ? ['DEFLATE', 'This archive uses DEFLATE compression, which video players cannot stream directly over the network.']
+            : method === 14
+            ? ['LZMA', 'This archive uses LZMA compression, which video players cannot stream directly over the network.']
+            : method === 12
+            ? ['BZIP2', 'This archive uses BZIP2 compression, which video players cannot stream directly over the network.']
+            : method === 999
+            ? ['Non-Streamable', 'This file is a compressed archive without raw video stream headers, so players may treat it as broken audio.']
+            : [`Method ${method}`, `This file uses compression method ${method} and cannot be streamed directly.`];
+
+        return (
+          <div className="modal-backdrop" onClick={() => setCompressedZipWarning(null)}>
+            <div className="modal-card" style={{ width: 'min(480px, 100%)', textAlign: 'center' }} onClick={(e) => e.stopPropagation()}>
+              <div style={{ fontSize: 40, marginBottom: 8 }}>📦</div>
+              <div style={{ fontWeight: 800, fontSize: 18, marginBottom: 6 }}>Compressed Archive</div>
+              <div
+                style={{
+                  display: 'inline-block',
+                  padding: '3px 10px',
+                  borderRadius: 999,
+                  background: 'rgba(245, 158, 11, 0.2)',
+                  color: '#fcd34d',
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  marginBottom: 10
+                }}
+              >
+                {pc > 1 ? `${methodName} • ${pc} Parts` : methodName}
+              </div>
+              <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>{cleanTitle(item.title)}</div>
+              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.45, marginBottom: 16 }}>
+                {descText} Download it to extract and watch offline.
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <button
+                  className="btn-primary"
+                  onClick={() => {
+                    const target = item;
+                    setCompressedZipWarning(null);
+                    requestDownload(target);
+                  }}
+                >
+                  ↓ Download Archive ({fmtBytes(item.fileSize)})
+                </button>
+                <button
+                  className="btn-secondary"
+                  onClick={async () => {
+                    const target = item;
+                    setCompressedZipWarning(null);
+                    await launchPlayWithResumeCheck(target);
+                  }}
+                >
+                  ▶ Try Streaming Anyway
+                </button>
+                <button className="btn-secondary" onClick={() => setCompressedZipWarning(null)}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Split-Pack Download Options Modal */}
       {splitModal && (

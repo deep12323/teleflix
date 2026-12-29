@@ -20,6 +20,7 @@ export const teleflixApi = {
   logout: (): Promise<void> => ipcRenderer.invoke('auth:logout'),
   getCacheSize: (): Promise<number> => ipcRenderer.invoke('tdlib:cache-size'),
   clearCache: (clearPosters = true): Promise<{ freedBytes: number }> => ipcRenderer.invoke('tdlib:clear-cache', clearPosters),
+  probeZipCompression: (fileId: number, totalSize = 0): Promise<number> => ipcRenderer.invoke('proxy:probe-zip', fileId, totalSize),
   onAuthStatus: (cb: (status: AuthStatus) => void) => {
     const handler = (_: unknown, s: AuthStatus) => cb(s);
     ipcRenderer.on('auth:status-changed', handler);
