@@ -13,6 +13,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   customPlayerPath: '',
   alwaysResume: false,
   autoClearCacheOnExit: true,
+  defaultOpenChannels: false,
+  prefetchBufferMb: 1,
   launchOnStartup: false,
   runInBackground: false,
   monitoredChannels: []

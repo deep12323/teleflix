@@ -92,6 +92,8 @@ export interface AppSettings {
   customPlayerPath: string;
   alwaysResume: boolean;
   autoClearCacheOnExit: boolean;
+  defaultOpenChannels: boolean;
+  prefetchBufferMb: number;
   launchOnStartup: boolean;
   runInBackground: boolean;
   monitoredChannels: string[];

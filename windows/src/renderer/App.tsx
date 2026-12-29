@@ -120,6 +120,12 @@ export default function App() {
       setHistory(h);
       setDownloads(dl);
       setRows(dRows);
+      if (s.defaultOpenChannels) {
+        setTab('channels');
+        if (a.state === 'ready') {
+          void window.teleflix.listChannels().then(setChannels);
+        }
+      }
     })();
 
     const offAuth = window.teleflix.onAuthStatus((status) => {
@@ -153,6 +159,15 @@ export default function App() {
       window.removeEventListener('keydown', onKey);
     };
   }, []);
+
+  useEffect(() => {
+    if (!showLogs) return;
+    void window.teleflix.getLogs().then(setLogs);
+    const id = setInterval(() => {
+      void window.teleflix.getLogs().then(setLogs);
+    }, 1500);
+    return () => clearInterval(id);
+  }, [showLogs]);
 
   const myListIds = useMemo(() => new Set(myList.map((i) => i.id)), [myList]);
   const selectedList = useMemo(() => Object.values(selectedMap), [selectedMap]);
@@ -1361,6 +1376,30 @@ export default function App() {
                 />
                 Auto-clear stream cache when player exits
               </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer', marginBottom: 6 }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.defaultOpenChannels)}
+                  onChange={async (e) => setSettings(await window.teleflix.updateSettings({ defaultOpenChannels: e.target.checked }))}
+                />
+                Open Monitored Channels as default page on launch
+              </label>
+              <div className="field" style={{ marginTop: 8, marginBottom: 8 }}>
+                <label>Pre-fetch RAM Buffer (Streaming Chunk Size)</label>
+                <select
+                  value={settings.prefetchBufferMb || 1}
+                  onChange={async (e) => {
+                    const mb = parseInt(e.target.value, 10) || 1;
+                    setSettings(await window.teleflix.updateSettings({ prefetchBufferMb: mb }));
+                  }}
+                >
+                  <option value={1}>1 MB (Default — Fast Start)</option>
+                  <option value={2}>2 MB (Balanced)</option>
+                  <option value={4}>4 MB (Smooth HD)</option>
+                  <option value={8}>8 MB (High Bitrate / 4K)</option>
+                  <option value={16}>16 MB (Maximum Pre-fetch)</option>
+                </select>
+              </div>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
                 <input
                   type="checkbox"
@@ -1382,8 +1421,23 @@ export default function App() {
                 />
                 Keep streaming proxy & downloads running in background
               </label>
-              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                Monitored channels active for automatic stream matching: <b>{settings.monitoredChannels.length}</b>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  Monitored channels active for automatic stream matching: <b>{settings.monitoredChannels.length}</b>
+                </div>
+                <button
+                  className="btn-blue"
+                  style={{ padding: '5px 10px', fontSize: 11.5 }}
+                  onClick={() => {
+                    setPickerSearch('');
+                    setShowChannelPicker(true);
+                    if (auth.state === 'ready' && channels.length === 0) {
+                      void window.teleflix.listChannels().then(setChannels);
+                    }
+                  }}
+                >
+                  + Pick Channels
+                </button>
               </div>
             </div>
 
@@ -1498,7 +1552,7 @@ export default function App() {
         <div className="modal-backdrop" onClick={() => setShowLogs(false)}>
           <div className="modal-card" style={{ width: 'min(680px, 100%)' }} onClick={(e) => e.stopPropagation()}>
             <div className="subbar">
-              <div style={{ fontWeight: 700, fontSize: 16 }}>📋 Diagnostic & Streaming Logs</div>
+              <div style={{ fontWeight: 700, fontSize: 16 }}>📋 Diagnostic & Streaming Logs <span style={{ fontSize: 11, color: 'var(--success)', fontWeight: 600 }}>• LIVE</span></div>
               <div style={{ display: 'flex', gap: 8 }}>
                 <button
                   className="btn-blue"

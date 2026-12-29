@@ -178,6 +178,9 @@ function registerIpc(): void {
         logger.log('Settings', `openAtLogin error: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
+    if (typeof patch.prefetchBufferMb === 'number') {
+      proxy.setChunkSizeMb(patch.prefetchBufferMb);
+    }
     return updated;
   });
   ipcMain.handle('logs:get', () => logger.getLogs());
@@ -192,10 +195,11 @@ app.whenReady().then(async () => {
   downloads = new DesktopDownloadManager(store, tdlib, logger);
 
   await proxy.start();
+  const s = store.getSettings();
+  proxy.setChunkSizeMb(s.prefetchBufferMb || 1);
   registerIpc();
   createWindow();
 
-  const s = store.getSettings();
   if (s.apiId && s.apiHash) {
     void tdlib.init(s.apiId, s.apiHash);
   }

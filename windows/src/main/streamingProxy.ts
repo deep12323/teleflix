@@ -17,8 +17,15 @@ export class StreamingProxy {
   private server: http.Server | null = null;
   private port = 0;
   private authToken = crypto.randomBytes(16).toString('hex');
+  private chunkSize = CHUNK_SIZE;
 
   constructor(private tdlib: TdlibService, private logger: TeleflixLogger) {}
+
+  setChunkSizeMb(mb: number): void {
+    const clamped = Math.max(1, Math.min(16, Math.round(mb || 1)));
+    this.chunkSize = clamped * 1024 * 1024;
+    this.logger.log('Proxy', `Pre-fetch buffer chunk size set to ${clamped} MB`);
+  }
 
   async start(): Promise<number> {
     if (this.server && this.port > 0) return this.port;
@@ -237,7 +244,7 @@ export class StreamingProxy {
           if (!seg) break;
           const localOffset = cursor - seg.start;
           const segRemaining = seg.size - localOffset;
-          const toRead = Math.min(CHUNK_SIZE, end - cursor + 1, segRemaining);
+          const toRead = Math.min(this.chunkSize, end - cursor + 1, segRemaining);
           const buf = await this.readTdChunk(seg.fileId, localOffset, toRead);
           if (!buf) break;
           if (!res.write(buf)) {
@@ -280,7 +287,7 @@ export class StreamingProxy {
 
     let cursor = start;
     while (cursor <= end && !clientClosed) {
-      const toRead = Math.min(CHUNK_SIZE, end - cursor + 1);
+      const toRead = Math.min(this.chunkSize, end - cursor + 1);
       const buf = await this.readTdChunk(fileId, baseOffset + cursor, toRead);
       if (!buf) break;
       if (!res.write(buf)) {
