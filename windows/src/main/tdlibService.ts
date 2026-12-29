@@ -623,103 +623,131 @@ export class TdlibService extends EventEmitter {
     zipUrlBuilder?: (fileId: number, fileName: string, fileSize: number) => string
   ): Promise<StreamMatch[]> {
     if (!this.client || this.status.state !== 'ready') return [];
+
+    // 1. Exact same query generation as Android TdlibManager.kt
+    const isSeries = season != null && episode != null;
+    const effYearStr = isSeries ? undefined : year;
+    const yearNum = effYearStr?.match(/\b(19|20)\d{2}\b/)?.[0];
+    const queries = isSeries
+      ? buildSeriesQueries(title, season, episode)
+      : buildMovieQueries(title, yearNum ? parseInt(yearNum, 10) : undefined);
+
+    this.logger.log('Matcher', `Global TDLib searchMessages: ${JSON.stringify(queries)}`);
+
+    // 2. Exact same global parallel search as Android TelegramRepository.searchVideoMessages
+    // Uses TdApi.SearchMessages (chatList: null) across ALL chats/channels/topics/archive + all 3 filters!
+    const filters: Array<string | null> = [
+      null,
+      'searchMessagesFilterVideo',
+      'searchMessagesFilterDocument'
+    ];
+    const seenMsgKeys = new Set<string>();
+    const rawVideos: TelegramVideoPart[] = [];
+
+    const globalTasks = queries.flatMap((q) =>
+      filters.map(async (filterType) => {
+        try {
+          const req: Record<string, unknown> = {
+            _: 'searchMessages',
+            chat_list: null,
+            query: q,
+            offset: '',
+            limit: 100
+          };
+          if (filterType) req.filter = { _: filterType };
+          const res = await this.client.invoke(req);
+          const msgs: AnyTdClient[] = res.messages || [];
+          for (const msg of msgs) {
+            const chatId = msg.chat_id || 0;
+            const key = `${chatId}_${msg.id}`;
+            if (seenMsgKeys.has(key)) continue;
+            seenMsgKeys.add(key);
+            rawVideos.push(...this.extractVideosFromMessages(chatId, [msg]));
+          }
+        } catch (err) {
+          this.logger.log('Matcher:ERR', `searchMessages(${filterType || 'default'}, q="${q}"): ${err instanceof Error ? err.message : String(err)}`);
+        }
+      })
+    );
+
+    await Promise.all(globalTasks);
+
+    // 3. Also search explicitly monitored channels in case any weren't returned by global search
     const allChannels =
       this.cachedChannels.length > 0 && Date.now() - this.cachedChannelsAt < 60_000
         ? this.cachedChannels
         : await this.listChannels();
-    const targetChannels =
-      monitoredChannelIds.length > 0
-        ? allChannels.filter((c) => monitoredChannelIds.includes(c.id))
-        : allChannels.slice(0, 25);
+    const chatTitleMap = new Map<string, string>();
+    for (const ch of allChannels) chatTitleMap.set(ch.id, ch.title);
 
-    const yearNum = year?.match(/\b(19|20)\d{2}\b/)?.[0];
-    const queries =
-      season != null && episode != null
-        ? buildSeriesQueries(title, season, episode)
-        : buildMovieQueries(title, yearNum ? parseInt(yearNum, 10) : undefined);
-    const candidates: Array<{ item: MediaItem; channelTitle: string }> = [];
-
-    this.logger.log('Matcher', `Searching ${JSON.stringify(queries)} across ${targetChannels.length} channel(s)`);
-
-    // Match Android TelegramRepository.searchChannelMedia:
-    // Run ALL filters (default/empty, Document, Video) across ALL queries and MERGE results per channel!
-    const filters: Array<string | null> = [
-      null,
-      'searchMessagesFilterDocument',
-      'searchMessagesFilterVideo'
-    ];
-
-    for (const ch of targetChannels) {
-      if (!ch.chatId) continue;
-      const chatId = ch.chatId;
-      const seenMsgIds = new Set<number>();
-      const collectedVideos: TelegramVideoPart[] = [];
-
-      const searchTasks = queries.flatMap((q) =>
-        filters.map(async (filterType) => {
-          try {
-            const req: Record<string, unknown> = {
-              _: 'searchChatMessages',
-              chat_id: chatId,
-              query: q,
-              from_message_id: 0,
-              offset: 0,
-              limit: 100
-            };
-            if (filterType) {
-              req.filter = { _: filterType };
+    if (monitoredChannelIds.length > 0) {
+      const monitored = allChannels.filter((c) => monitoredChannelIds.includes(c.id));
+      const chTasks = monitored.flatMap((ch) => {
+        if (!ch.chatId) return [];
+        const chatId = ch.chatId;
+        return queries.slice(0, 3).map(async (q) => {
+          for (const filterType of filters) {
+            try {
+              const req: Record<string, unknown> = {
+                _: 'searchChatMessages',
+                chat_id: chatId,
+                query: q,
+                from_message_id: 0,
+                offset: 0,
+                limit: 100
+              };
+              if (filterType) req.filter = { _: filterType };
+              const res = await this.client.invoke(req);
+              const msgs: AnyTdClient[] = res.messages || [];
+              for (const msg of msgs) {
+                const key = `${chatId}_${msg.id}`;
+                if (seenMsgKeys.has(key)) continue;
+                seenMsgKeys.add(key);
+                rawVideos.push(...this.extractVideosFromMessages(chatId, [msg]));
+              }
+            } catch {
+              // Ignore per-channel errors
             }
-            const res = await this.client.invoke(req);
-            const msgs: AnyTdClient[] = res.messages || [];
-            if (msgs.length > 0) {
-              const fresh = msgs.filter((m) => {
-                if (seenMsgIds.has(m.id)) return false;
-                seenMsgIds.add(m.id);
-                return true;
-              });
-              collectedVideos.push(...this.extractVideosFromMessages(chatId, fresh));
-            }
-          } catch (err) {
-            this.logger.log('Matcher:ERR', `"${ch.title}" (${filterType || 'default'}, q="${q}"): ${err instanceof Error ? err.message : String(err)}`);
           }
-        })
+        });
+      });
+      await Promise.all(chTasks);
+    }
+
+    // 4. Group per-chat videos and score with exact Android TelegramSearchMatcher logic (effYear=null for series!)
+    const videosByChat = new Map<number, TelegramVideoPart[]>();
+    for (const v of rawVideos) {
+      if (!videosByChat.has(v.chatId)) videosByChat.set(v.chatId, []);
+      videosByChat.get(v.chatId)!.push(v);
+    }
+
+    const candidates: Array<{ item: MediaItem; channelTitle: string }> = [];
+    for (const [chatId, vids] of videosByChat.entries()) {
+      const mapped = this.mapGroupedToMediaItems(
+        chatId,
+        vids,
+        thumbnailUrlBuilder,
+        streamUrlBuilder,
+        mergedUrlBuilder,
+        zipUrlBuilder
       );
-
-      await Promise.all(searchTasks);
-
-      // Fallback: if search returned nothing, scan recent 100 messages
-      if (collectedVideos.length === 0) {
+      let chTitle = chatTitleMap.get(String(chatId));
+      if (!chTitle) {
         try {
-          const hist = await this.client.invoke({
-            _: 'getChatHistory',
-            chat_id: chatId,
-            from_message_id: 0,
-            offset: 0,
-            limit: 100,
-            only_local: false
-          });
-          collectedVideos.push(...this.extractVideosFromMessages(chatId, hist.messages || []));
+          const chat = await this.client.invoke({ _: 'getChat', chat_id: chatId });
+          chTitle = chat.title || `Chat ${chatId}`;
+          chatTitleMap.set(String(chatId), chTitle);
         } catch {
-          // Ignore fallback errors
+          chTitle = `Chat ${chatId}`;
         }
       }
-
-      if (collectedVideos.length > 0) {
-        const mapped = this.mapGroupedToMediaItems(
-          chatId,
-          collectedVideos,
-          thumbnailUrlBuilder,
-          streamUrlBuilder,
-          mergedUrlBuilder,
-          zipUrlBuilder
-        );
-        for (const it of mapped) candidates.push({ item: it, channelTitle: ch.title });
-        this.logger.log('Matcher', `"${ch.title}" -> ${mapped.length} merged stream(s) from ${collectedVideos.length} raw file(s)`);
+      for (const it of mapped) {
+        candidates.push({ item: it, channelTitle: chTitle });
       }
     }
 
-    const ranked = rankStreamMatches(candidates, title, year, season, episode);
-    this.logger.log('Matcher', `Ranked ${ranked.length} matches from ${candidates.length} candidates for "${title}"`);
+    const ranked = rankStreamMatches(candidates, title, effYearStr, season, episode);
+    this.logger.log('Matcher', `Global search found ${rawVideos.length} raw files -> ${candidates.length} grouped -> ${ranked.length} matches for "${title}"`);
     return ranked;
   }
 
