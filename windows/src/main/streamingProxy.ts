@@ -183,26 +183,51 @@ export class StreamingProxy {
   }
 
   private async findFirstZipStoreVideo(fileId: number, totalSize: number): Promise<ZipStoreEntry | null> {
-    // Read local file header at offset 0 (supports uncompressed/STORE method 0 video zips)
     const header = await this.readTdChunk(fileId, 0, Math.min(4096, totalSize));
     if (!header || header.length < 30) return null;
-    const sig = header.readUInt32LE(0);
-    if (sig !== 0x04034b50) return null; // PK\x03\x04
-    const method = header.readUInt16LE(8);
+
+    // 1. Standard ZIP Local File Header (PK\x03\x04)
+    let lhOffset = 0;
+    const firstSig = header.readUInt32LE(0);
+    if (firstSig === 0x08074b50 && header.length >= 34 && header.readUInt32LE(4) === 0x04034b50) {
+      // 2. Split ZIP Span Marker (PK\x07\x08) followed by Local Header (PK\x03\x04)
+      lhOffset = 4;
+    } else if (firstSig !== 0x04034b50) {
+      return null;
+    }
+
+    const method = header.readUInt16LE(lhOffset + 8);
     if (method !== 0) {
       this.logger.log('Proxy:ZIP', `Unsupported zip compression method=${method} (only STORE=0 streams directly)`);
       return null;
     }
-    const uncompressedSize = header.readUInt32LE(22);
-    const nameLen = header.readUInt16LE(26);
-    const extraLen = header.readUInt16LE(28);
-    const name = header.subarray(30, 30 + nameLen).toString('utf-8');
-    const dataOffset = 30 + nameLen + extraLen;
-    return {
-      dataOffset,
-      uncompressedSize: uncompressedSize > 0 ? uncompressedSize : Math.max(0, totalSize - dataOffset),
-      name
-    };
+    const rawUncompressed = header.readUInt32LE(lhOffset + 22);
+    const nameLen = header.readUInt16LE(lhOffset + 26);
+    const extraLen = header.readUInt16LE(lhOffset + 28);
+    const name = header.subarray(lhOffset + 30, lhOffset + 30 + nameLen).toString('utf-8');
+    const dataOffset = lhOffset + 30 + nameLen + extraLen;
+
+    // Handle ZIP64 (0xFFFFFFFF) or data-descriptor (0) sizes cleanly
+    let uncompressedSize = rawUncompressed;
+    if (uncompressedSize === 0xffffffff && extraLen >= 12 && header.length >= lhOffset + 30 + nameLen + extraLen) {
+      const extra = header.subarray(lhOffset + 30 + nameLen, lhOffset + 30 + nameLen + extraLen);
+      let ep = 0;
+      while (ep + 4 <= extra.length) {
+        const tag = extra.readUInt16LE(ep);
+        const sz = extra.readUInt16LE(ep + 2);
+        if (tag === 0x0001 && sz >= 8 && ep + 4 + 8 <= extra.length) {
+          uncompressedSize = Number(extra.readBigUInt64LE(ep + 4));
+          break;
+        }
+        ep += 4 + sz;
+      }
+    }
+    if (!uncompressedSize || uncompressedSize === 0xffffffff) {
+      uncompressedSize = Math.max(0, totalSize - dataOffset);
+    }
+
+    this.logger.log('Proxy:ZIP', `STORE streamable entry "${name}" offset=${dataOffset} size=${uncompressedSize}`);
+    return { dataOffset, uncompressedSize, name };
   }
 
   private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -296,12 +321,22 @@ export class StreamingProxy {
           return;
         }
 
-        const { start, end, isPartial } = this.parseRange(req.headers.range, running);
+        const totalMerged = running;
+        // Auto-detect uncompressed ZIP header (single or split span PK\x07\x08 + PK\x03\x04) at start of part 1
+        let baseOffset = 0;
+        let virtualSize = totalMerged;
+        const zipEntry = await this.findFirstZipStoreVideo(segments[0].fileId, totalMerged);
+        if (zipEntry) {
+          baseOffset = zipEntry.dataOffset;
+          virtualSize = Math.min(zipEntry.uncompressedSize, Math.max(0, totalMerged - baseOffset));
+        }
+
+        const { start, end, isPartial } = this.parseRange(req.headers.range, virtualSize);
         res.writeHead(isPartial ? 206 : 200, {
           'Accept-Ranges': 'bytes',
           'Content-Type': 'application/octet-stream',
           'Content-Length': end - start + 1,
-          ...(isPartial ? { 'Content-Range': `bytes ${start}-${end}/${running}` } : {})
+          ...(isPartial ? { 'Content-Range': `bytes ${start}-${end}/${virtualSize}` } : {})
         });
 
         let clientClosed = false;
@@ -311,9 +346,10 @@ export class StreamingProxy {
 
         let cursor = start;
         while (cursor <= end && !clientClosed) {
-          const seg = segments.find((s) => cursor >= s.start && cursor < s.start + s.size);
+          const absPos = baseOffset + cursor;
+          const seg = segments.find((s) => absPos >= s.start && absPos < s.start + s.size);
           if (!seg) break;
-          const localOffset = cursor - seg.start;
+          const localOffset = absPos - seg.start;
           const segRemaining = seg.size - localOffset;
           const toRead = Math.min(CHUNK_SIZE, end - cursor + 1, segRemaining);
           const buf = await this.readTdChunk(seg.fileId, localOffset, toRead);

@@ -394,10 +394,9 @@ export class TdlibService extends EventEmitter {
       const thumbUrl = first.thumbnailFileId ? thumbnailUrlBuilder(first.thumbnailFileId) : '';
 
       if (g.isGroup) {
-        const mergedUrl =
-          !isZip && mergedUrlBuilder
-            ? mergedUrlBuilder(g.parts, g.baseName)
-            : streamUrlBuilder(first.fileId, first.fileName, first.fileSize);
+        const mergedUrl = mergedUrlBuilder
+          ? mergedUrlBuilder(g.parts, g.baseName)
+          : streamUrlBuilder(first.fileId, first.fileName, first.fileSize);
         return {
           id: `group_${chatId}_${g.baseName}`,
           title: g.baseName,
