@@ -86,6 +86,7 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [showChannelPicker, setShowChannelPicker] = useState(false);
   const [pickerSearch, setPickerSearch] = useState('');
+  const [pickerFilter, setPickerFilter] = useState<'All' | 'Channel' | 'Forum' | 'Group' | 'Bot' | 'Chat' | 'Archived'>('All');
   const [showLogs, setShowLogs] = useState(false);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [cacheSizeBytes, setCacheSizeBytes] = useState<number>(0);
@@ -479,9 +480,12 @@ export default function App() {
 
   const filteredPickerChannels = useMemo(() => {
     const q = pickerSearch.trim().toLowerCase();
-    if (!q) return channels;
-    return channels.filter((ch) => ch.title.toLowerCase().includes(q) || ch.id.includes(q));
-  }, [channels, pickerSearch]);
+    return channels.filter((ch) => {
+      if (pickerFilter !== 'All' && !ch.rating.includes(pickerFilter)) return false;
+      if (!q) return true;
+      return ch.title.toLowerCase().includes(q) || ch.id.includes(q);
+    });
+  }, [channels, pickerSearch, pickerFilter]);
 
   const visibleSelectable = useMemo(() => {
     if (tab === 'channels' && activeChannel) return channelItems;
@@ -1536,10 +1540,22 @@ export default function App() {
             </div>
             <div className="field">
               <input
-                placeholder="Search Telegram chats & channels..."
+                placeholder="Search Telegram chats, channels, bots, archived..."
                 value={pickerSearch}
                 onChange={(e) => setPickerSearch(e.target.value)}
               />
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
+              {(['All', 'Channel', 'Forum', 'Group', 'Bot', 'Chat', 'Archived'] as const).map((f) => (
+                <button
+                  key={f}
+                  className={`pill-btn ${pickerFilter === f ? 'active' : ''}`}
+                  style={{ padding: '4px 10px', fontSize: 11.5 }}
+                  onClick={() => setPickerFilter(f)}
+                >
+                  {f}
+                </button>
+              ))}
             </div>
             <div style={{ maxHeight: '55vh', overflowY: 'auto' }}>
               {filteredPickerChannels.length === 0 ? (

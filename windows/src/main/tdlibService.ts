@@ -208,33 +208,76 @@ export class TdlibService extends EventEmitter {
     }
   }
 
+  private async loadAllChatsInList(listType: 'chatListMain' | 'chatListArchive'): Promise<number[]> {
+    const chatList = { _: listType };
+    for (let i = 0; i < 10; i++) {
+      try {
+        await this.client.invoke({ _: 'loadChats', chat_list: chatList, limit: 100 });
+      } catch {
+        // TDLib throws 404 when all chats in this list are loaded
+        break;
+      }
+    }
+    try {
+      const res = await this.client.invoke({ _: 'getChats', chat_list: chatList, limit: 500 });
+      return (res.chat_ids as number[]) || [];
+    } catch {
+      return [];
+    }
+  }
+
   async listChannels(): Promise<MediaItem[]> {
     if (!this.client || this.status.state !== 'ready') return [];
-    const res = await this.client.invoke({ _: 'getChats', limit: 200 });
-    const chatIds: number[] = res.chat_ids || [];
+    const mainIds = await this.loadAllChatsInList('chatListMain');
+    const archiveIds = await this.loadAllChatsInList('chatListArchive');
+    const archiveSet = new Set(archiveIds);
+    const allIds = Array.from(new Set([...mainIds, ...archiveIds]));
     const items: MediaItem[] = [];
 
-    for (const chatId of chatIds) {
+    for (const chatId of allIds) {
       try {
         const chat = await this.client.invoke({ _: 'getChat', chat_id: chatId });
+        const isArchived = archiveSet.has(chatId);
         let isForum = false;
-        if (chat.type?._ === 'chatTypeSupergroup' && chat.type.supergroup_id) {
+        let kindLabel = 'Chat';
+
+        if (chat.type?._ === 'chatTypeSupergroup') {
+          if (chat.type.is_channel) {
+            kindLabel = 'Channel';
+          } else {
+            kindLabel = 'Group';
+          }
+          if (chat.type.supergroup_id) {
+            try {
+              const sg = await this.client.invoke({
+                _: 'getSupergroup',
+                supergroup_id: chat.type.supergroup_id
+              });
+              isForum = Boolean(sg.is_forum);
+              if (isForum) kindLabel = 'Forum';
+              else if (sg.is_channel) kindLabel = 'Channel';
+            } catch {
+              // Ignore supergroup lookup errors
+            }
+          }
+        } else if (chat.type?._ === 'chatTypeBasicGroup') {
+          kindLabel = 'Group';
+        } else if (chat.type?._ === 'chatTypePrivate' && chat.type.user_id) {
           try {
-            const sg = await this.client.invoke({
-              _: 'getSupergroup',
-              supergroup_id: chat.type.supergroup_id
-            });
-            isForum = Boolean(sg.is_forum);
+            const u = await this.client.invoke({ _: 'getUser', user_id: chat.type.user_id });
+            if (u.type?._ === 'userTypeBot') kindLabel = 'Bot';
           } catch {
-            // Ignore supergroup lookup errors
+            // Keep default 'Chat'
           }
         }
+
+        const badge = isArchived ? `Archived • ${kindLabel}` : kindLabel;
         items.push({
           id: String(chat.id),
           title: chat.title || `Chat ${chat.id}`,
           posterUrl: '',
-          year: isForum ? 'Forum Topics' : 'Telegram',
-          rating: chat.type?._ === 'chatTypeSupergroup' ? (isForum ? 'Forum' : 'Channel') : 'Chat',
+          year: isForum ? 'Forum Topics' : isArchived ? 'Archived' : 'Telegram',
+          rating: badge,
           overview: `Chat ID: ${chat.id}`,
           type: 'channel',
           chatId: chat.id,
@@ -244,6 +287,7 @@ export class TdlibService extends EventEmitter {
         // Skip inaccessible chats
       }
     }
+    this.logger.log('TDLib', `Loaded ${items.length} total chats (${mainIds.length} main, ${archiveIds.length} archive)`);
     return items;
   }
 
@@ -579,37 +623,81 @@ export class TdlibService extends EventEmitter {
     const targetChannels =
       monitoredChannelIds.length > 0
         ? allChannels.filter((c) => monitoredChannelIds.includes(c.id))
-        : allChannels.slice(0, 20);
+        : allChannels.slice(0, 25);
 
     const cleanFull = title.replace(/[^a-zA-Z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
     const words = cleanFull.split(' ').filter((w) => w.length >= 2);
     const shortQuery = words.slice(0, 2).join(' ');
-    const queries = Array.from(new Set([cleanFull, shortQuery].filter(Boolean)));
+    const firstWord = words[0] && words[0].length >= 4 ? words[0] : '';
+    const queries = Array.from(new Set([cleanFull, shortQuery, firstWord].filter(Boolean)));
     const candidates: Array<{ item: MediaItem; channelTitle: string }> = [];
 
-    this.logger.log('Matcher', `Searching ${JSON.stringify(queries)} across ${targetChannels.length} channels`);
+    this.logger.log('Matcher', `Searching ${JSON.stringify(queries)} across ${targetChannels.length} channel(s)`);
 
     for (const ch of targetChannels) {
       if (!ch.chatId) continue;
+      let foundInChannel = false;
+
       for (const q of queries) {
+        if (foundInChannel) break;
+        for (const filterType of ['searchMessagesFilterVideo', 'searchMessagesFilterDocument', 'searchMessagesFilterEmpty'] as const) {
+          try {
+            const res = await this.client.invoke({
+              _: 'searchChatMessages',
+              chat_id: ch.chatId,
+              query: q,
+              from_message_id: 0,
+              offset: 0,
+              limit: 60,
+              filter: { _: filterType }
+            });
+            const msgs: AnyTdClient[] = res.messages || [];
+            if (msgs.length > 0) {
+              const videos = this.extractVideosFromMessages(ch.chatId, msgs);
+              const mapped = this.mapGroupedToMediaItems(
+                ch.chatId,
+                videos,
+                thumbnailUrlBuilder,
+                streamUrlBuilder,
+                mergedUrlBuilder,
+                zipUrlBuilder
+              );
+              if (mapped.length > 0) {
+                for (const it of mapped) candidates.push({ item: it, channelTitle: ch.title });
+                foundInChannel = true;
+                this.logger.log('Matcher', `"${ch.title}" (${filterType}, q="${q}") -> ${mapped.length} item(s)`);
+                break;
+              }
+            }
+          } catch (err) {
+            this.logger.log('Matcher:ERR', `"${ch.title}" (${filterType}, q="${q}"): ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+      }
+
+      // Fallback: if search returned nothing (e.g. non-indexed captions), scan recent 100 messages
+      if (!foundInChannel) {
         try {
-          const res = await this.fetchChannelMedia(
+          const hist = await this.client.invoke({
+            _: 'getChatHistory',
+            chat_id: ch.chatId,
+            from_message_id: 0,
+            offset: 0,
+            limit: 100,
+            only_local: false
+          });
+          const videos = this.extractVideosFromMessages(ch.chatId, hist.messages || []);
+          const mapped = this.mapGroupedToMediaItems(
             ch.chatId,
-            0,
-            60,
-            0,
-            q,
+            videos,
             thumbnailUrlBuilder,
             streamUrlBuilder,
             mergedUrlBuilder,
             zipUrlBuilder
           );
-          for (const it of res.items) {
-            candidates.push({ item: it, channelTitle: ch.title });
-          }
-          if (res.items.length > 0) break; // Found matches in this channel
-        } catch (err) {
-          this.logger.log('Matcher:ERR', `${ch.title}: ${err instanceof Error ? err.message : String(err)}`);
+          for (const it of mapped) candidates.push({ item: it, channelTitle: ch.title });
+        } catch {
+          // Ignore fallback errors
         }
       }
     }
