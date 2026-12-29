@@ -174,33 +174,92 @@ function registerIpc(): void {
   ipcMain.handle('cinemeta:meta', (_, id: string, type: 'movie' | 'series') => fetchSeriesMeta(id, type));
 
   ipcMain.handle('player:launch', async (_, item: MediaItem, startPositionMs: number) => {
-    const streamUrl =
-      item.streamUrl ||
-      (item.parts && item.parts.length > 1
-        ? proxy.getMergedUrl(item.parts, item.originalFileName || item.title)
-        : item.fileId
-        ? proxy.getFileUrl(item.fileId, item.originalFileName || item.title, item.fileSize || 0)
-        : '');
+    // Match Android MainActivity: always refresh TDLib fileId(s) from (chatId, messageId) before playback
+    // so Watch History & My List items never fail with stale fileIds after a TDLib restart.
+    let activeItem: MediaItem = item;
+    let streamUrl = '';
+
+    if (item.parts && item.parts.length > 1) {
+      const freshParts = await Promise.all(
+        item.parts.map(async (p) => {
+          if (p.chatId && p.messageId) {
+            const fresh = await tdlib.refreshMessageFile(p.chatId, p.messageId);
+            if (fresh && fresh.fileId) {
+              return {
+                ...p,
+                fileId: fresh.fileId,
+                fileSize: p.fileSize || fresh.fileSize,
+                fileName: p.fileName || fresh.fileName
+              };
+            }
+          }
+          return p;
+        })
+      );
+      activeItem = { ...item, parts: freshParts };
+      streamUrl = proxy.getMergedUrl(freshParts, activeItem.originalFileName || activeItem.title);
+    } else {
+      let chatId = item.chatId || item.parts?.[0]?.chatId || 0;
+      let messageId = item.messageId || item.parts?.[0]?.messageId || 0;
+      if ((!chatId || !messageId) && item.id) {
+        const cleanId = item.id.replace(/^(single_|stream_|automovie_|zip_)/, '');
+        const segs = cleanId.split('_');
+        if (segs.length >= 2) {
+          const c = Number(segs[0]);
+          const m = Number(segs[1]);
+          if (Number.isFinite(c) && Number.isFinite(m) && c !== 0 && m !== 0) {
+            chatId = c;
+            messageId = m;
+          }
+        }
+      }
+      if (chatId && messageId) {
+        const fresh = await tdlib.refreshMessageFile(chatId, messageId);
+        if (fresh && fresh.fileId) {
+          const fileName = item.originalFileName || fresh.fileName || item.title;
+          const fileSize = item.fileSize || fresh.fileSize || 0;
+          const isZip =
+            item.id.startsWith('zip_') ||
+            item.mimeType === 'application/zip' ||
+            item.mimeType === 'application/x-zip-compressed' ||
+            /\.zip$/i.test(fileName);
+          activeItem = { ...item, chatId, messageId, fileId: fresh.fileId, fileSize };
+          streamUrl = isZip
+            ? proxy.getZipUrl(fresh.fileId, fileName, fileSize)
+            : proxy.getFileUrl(fresh.fileId, fileName, fileSize);
+        }
+      }
+    }
+
+    if (!streamUrl) {
+      streamUrl =
+        (item.streamUrl ? proxy.refreshUrl(item.streamUrl) : '') ||
+        (item.parts && item.parts.length > 1
+          ? proxy.getMergedUrl(item.parts, item.originalFileName || item.title)
+          : item.fileId
+          ? proxy.getFileUrl(item.fileId, item.originalFileName || item.title, item.fileSize || 0)
+          : '');
+    }
     if (!streamUrl) throw new Error('No playable stream URL available');
-    store.addWatchHistory({ ...item, streamUrl });
-    logger.log('History', `Saved "${item.title}" to Watch History (total=${store.getWatchHistory().length})`);
+    store.addWatchHistory({ ...activeItem, streamUrl });
+    logger.log('History', `Saved "${activeItem.title}" to Watch History (total=${store.getWatchHistory().length})`);
     const result = await launchExternalPlayer(
       streamUrl,
-      item.title,
+      activeItem.title,
       startPositionMs,
       store.getSettings(),
       logger,
       (posMs, durMs) => {
-        store.setResumePoint(item.id, posMs, durMs);
+        store.setResumePoint(activeItem.id, posMs, durMs);
       },
       () => {
         if (!store.getSettings().autoClearCacheOnExit) return;
-        const targetIds = item.parts && item.parts.length > 0
-          ? item.parts.map((p) => p.fileId).filter(Boolean)
-          : item.fileId
-          ? [item.fileId]
+        const targetIds = activeItem.parts && activeItem.parts.length > 0
+          ? activeItem.parts.map((p) => p.fileId).filter(Boolean)
+          : activeItem.fileId
+          ? [activeItem.fileId]
           : [];
-        logger.log('Cache', `Player exited for "${item.title}" — clearing video/audio/temp cache`);
+        logger.log('Cache', `Player exited for "${activeItem.title}" — clearing video/audio/temp cache`);
         for (const fid of targetIds) {
           if (downloads.hasActiveDownloadForFile(fid)) {
             logger.log('Cache', `Skipped fileId=${fid} (active download in progress)`);
