@@ -378,6 +378,9 @@ export default function App() {
       setDetailsMeta(meta);
       const seasonNums = Object.keys(meta.seasons).map(Number).sort((a, b) => a - b);
       setActiveSeason(seasonNums[0] || 1);
+      if (meta.type === 'movie' && auth.state === 'ready') {
+        void findStreamsFor(meta.title, meta.year);
+      }
     } catch {
       setInfoModal(item);
     }
@@ -1035,14 +1038,14 @@ export default function App() {
               </div>
             </div>
 
-            {streamMatches !== null && (
+            {(streamMatches !== null || matchingLoading) && (
               <div style={{ marginBottom: 14 }}>
                 <div style={{ fontWeight: 700, marginBottom: 8 }}>
-                  Telegram Streams for "{matchingLabel}" ({streamMatches.length})
+                  Telegram Streams for "{matchingLabel}" ({streamMatches ? streamMatches.length : '...'})
                 </div>
                 {matchingLoading ? (
-                  <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>Searching monitored channels...</div>
-                ) : streamMatches.length === 0 ? (
+                  <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>Searching Telegram streams...</div>
+                ) : !streamMatches || streamMatches.length === 0 ? (
                   <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>No matching streams found in monitored channels.</div>
                 ) : (
                   streamMatches.map((m) => (
