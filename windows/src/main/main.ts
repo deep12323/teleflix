@@ -62,7 +62,8 @@ function registerIpc(): void {
   ipcMain.handle('auth:code', (_, code: string) => tdlib.sendCode(code));
   ipcMain.handle('auth:password', (_, password: string) => tdlib.sendPassword(password));
   ipcMain.handle('auth:logout', () => tdlib.logout());
-  ipcMain.handle('tdlib:clear-cache', () => tdlib.clearCache());
+  ipcMain.handle('tdlib:cache-size', () => tdlib.getCacheSizeBytes());
+  ipcMain.handle('tdlib:clear-cache', (_, clearPosters = true) => tdlib.clearCache(clearPosters));
 
   ipcMain.handle('telegram:channels', () => tdlib.listChannels());
   ipcMain.handle('telegram:topics', (_, chatId: number) => tdlib.getForumTopics(chatId));
@@ -122,9 +123,24 @@ function registerIpc(): void {
         store.setResumePoint(item.id, posMs, durMs);
       },
       () => {
-        if (store.getSettings().autoClearCacheOnExit) {
-          logger.log('Cache', `Player exited for "${item.title}" — auto-clearing TDLib stream cache`);
-          void tdlib.clearCache();
+        if (!store.getSettings().autoClearCacheOnExit) return;
+        const targetIds = item.parts && item.parts.length > 0
+          ? item.parts.map((p) => p.fileId).filter(Boolean)
+          : item.fileId
+          ? [item.fileId]
+          : [];
+        if (targetIds.length > 0) {
+          logger.log('Cache', `Player exited for "${item.title}" — cleaning ${targetIds.length} streamed file(s)`);
+          for (const fid of targetIds) {
+            if (downloads.hasActiveDownloadForFile(fid)) {
+              logger.log('Cache', `Skipped fileId=${fid} (active download in progress)`);
+              continue;
+            }
+            void tdlib.deleteFile(fid);
+          }
+        } else {
+          logger.log('Cache', `Player exited for "${item.title}" — cleaning video cache (preserving posters)`);
+          void tdlib.clearCache(false);
         }
       }
     );

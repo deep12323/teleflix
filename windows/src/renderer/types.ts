@@ -118,7 +118,8 @@ export interface TeleflixApi {
   sendCode: (code: string) => Promise<AuthStatus>;
   sendPassword: (password: string) => Promise<AuthStatus>;
   logout: () => Promise<void>;
-  clearCache: () => Promise<{ freedBytes: number }>;
+  getCacheSize: () => Promise<number>;
+  clearCache: (clearPosters?: boolean) => Promise<{ freedBytes: number }>;
   onAuthStatus: (cb: (status: AuthStatus) => void) => () => void;
 
   listChannels: () => Promise<MediaItem[]>;

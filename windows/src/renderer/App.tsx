@@ -88,6 +88,7 @@ export default function App() {
   const [pickerSearch, setPickerSearch] = useState('');
   const [showLogs, setShowLogs] = useState(false);
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [cacheSizeBytes, setCacheSizeBytes] = useState<number>(0);
   const [toast, setToast] = useState<string | null>(null);
 
   // Login inputs
@@ -159,6 +160,11 @@ export default function App() {
       window.removeEventListener('keydown', onKey);
     };
   }, []);
+
+  useEffect(() => {
+    if (!showSettings) return;
+    void window.teleflix.getCacheSize().then(setCacheSizeBytes);
+  }, [showSettings]);
 
   useEffect(() => {
     if (!showLogs) return;
@@ -1443,16 +1449,30 @@ export default function App() {
 
             {/* 5. App Cache, Storage & Watch History */}
             <div style={{ padding: 14, borderRadius: 14, background: 'var(--card)', border: '1px solid var(--stroke)', marginBottom: 12 }}>
-              <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 8 }}>🧹 App Cache, Storage & Watch History</div>
+              <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>🧹 App Cache, Storage & Watch History</div>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 10 }}>
+                Current TDLib media & poster cache: <b style={{ color: '#fff' }}>{fmtBytes(cacheSizeBytes)}</b> (session login DB is always preserved)
+              </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button
                   className="btn-secondary"
                   onClick={async () => {
-                    const res = await window.teleflix.clearCache();
+                    const res = await window.teleflix.clearCache(false);
+                    setCacheSizeBytes(await window.teleflix.getCacheSize());
+                    showToast(`Cleared ${fmtBytes(res.freedBytes)} video cache (posters kept)`);
+                  }}
+                >
+                  Clear Video Cache
+                </button>
+                <button
+                  className="btn-secondary"
+                  onClick={async () => {
+                    const res = await window.teleflix.clearCache(true);
+                    setCacheSizeBytes(await window.teleflix.getCacheSize());
                     showToast(`Cleared ${fmtBytes(res.freedBytes)} TDLib cache`);
                   }}
                 >
-                  Clear TDLib Cache
+                  Clear All Cache & Posters
                 </button>
                 <button
                   className="btn-secondary"

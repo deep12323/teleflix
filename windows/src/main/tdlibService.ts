@@ -651,28 +651,98 @@ export class TdlibService extends EventEmitter {
     }
   }
 
-  async clearCache(): Promise<{ freedBytes: number }> {
+  async deleteFile(fileId: number): Promise<void> {
+    if (!this.client || !fileId) return;
+    try {
+      await this.client.invoke({ _: 'cancelDownloadFile', file_id: fileId, only_if_pending: false });
+    } catch {
+      // Ignore cancel errors
+    }
+    try {
+      await this.client.invoke({ _: 'deleteFile', file_id: fileId });
+      this.logger.log('TDLib:Cache', `Deleted cached fileId=${fileId}`);
+    } catch (err) {
+      this.logger.log('TDLib:Cache', `deleteFile(${fileId}) skipped: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  private getDirSize(dirPath: string): number {
+    if (!fs.existsSync(dirPath)) return 0;
+    let total = 0;
+    try {
+      for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+        const full = path.join(dirPath, entry.name);
+        try {
+          if (entry.isDirectory()) total += this.getDirSize(full);
+          else if (entry.isFile()) total += fs.statSync(full).size;
+        } catch {
+          // Skip locked/missing files
+        }
+      }
+    } catch {
+      // Skip unreadable directories
+    }
+    return total;
+  }
+
+  private deleteDirContents(dirPath: string, preserveNames = new Set<string>()): void {
+    if (!fs.existsSync(dirPath)) return;
+    try {
+      for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+        if (preserveNames.has(entry.name)) continue;
+        const full = path.join(dirPath, entry.name);
+        try {
+          fs.rmSync(full, { recursive: true, force: true });
+        } catch {
+          // Skip locked files
+        }
+      }
+    } catch {
+      // Skip unreadable directories
+    }
+  }
+
+  getCacheSizeBytes(): number {
+    const filesDir = path.join(app.getPath('userData'), 'tdlib', 'files');
+    return this.getDirSize(filesDir);
+  }
+
+  async clearCache(clearPosters = true): Promise<{ freedBytes: number }> {
+    const filesDir = path.join(app.getPath('userData'), 'tdlib', 'files');
+    const before = this.getDirSize(filesDir);
+
     if (this.client && this.status.state === 'ready') {
       try {
-        const stats = await this.client.invoke({
+        await this.client.invoke({
           _: 'optimizeStorage',
           size: 0,
           ttl: 0,
           count: 0,
           immunity_delay: 0,
-          file_types: [],
+          file_types: clearPosters
+            ? []
+            : [
+                { _: 'fileTypeVideo' },
+                { _: 'fileTypeDocument' },
+                { _: 'fileTypeUnknown' }
+              ],
           chat_ids: [],
           exclude_chat_ids: [],
           return_deleted_file_statistics: true,
           chat_limit: 0
         });
-        const freed = stats?.size || 0;
-        this.logger.log('TDLib:Cache', `Cleared ${freed} bytes via optimizeStorage`);
-        return { freedBytes: freed };
       } catch (err) {
         this.logger.log('TDLib:Cache', `optimizeStorage failed: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    return { freedBytes: 0 };
+
+    // Safely purge physical files inside tdlib/files while ALWAYS preserving tdlib/db
+    const preserve = clearPosters ? new Set<string>() : new Set<string>(['thumbnails', 'profile_photos', 'stickers']);
+    this.deleteDirContents(filesDir, preserve);
+
+    const after = this.getDirSize(filesDir);
+    const freed = Math.max(0, before - after);
+    this.logger.log('TDLib:Cache', `Cleared ${freed} bytes (clearPosters=${clearPosters}, remaining=${after})`);
+    return { freedBytes: freed };
   }
 }

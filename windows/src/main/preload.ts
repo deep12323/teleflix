@@ -18,7 +18,8 @@ export const teleflixApi = {
   sendCode: (code: string): Promise<AuthStatus> => ipcRenderer.invoke('auth:code', code),
   sendPassword: (password: string): Promise<AuthStatus> => ipcRenderer.invoke('auth:password', password),
   logout: (): Promise<void> => ipcRenderer.invoke('auth:logout'),
-  clearCache: (): Promise<{ freedBytes: number }> => ipcRenderer.invoke('tdlib:clear-cache'),
+  getCacheSize: (): Promise<number> => ipcRenderer.invoke('tdlib:cache-size'),
+  clearCache: (clearPosters = true): Promise<{ freedBytes: number }> => ipcRenderer.invoke('tdlib:clear-cache', clearPosters),
   onAuthStatus: (cb: (status: AuthStatus) => void) => {
     const handler = (_: unknown, s: AuthStatus) => cb(s);
     ipcRenderer.on('auth:status-changed', handler);

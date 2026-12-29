@@ -27,6 +27,15 @@ export class DesktopDownloadManager extends EventEmitter {
     return this.items;
   }
 
+  hasActiveDownloadForFile(fileId: number): boolean {
+    if (!fileId) return false;
+    return this.items.some((d) => {
+      if (d.status !== 'queued' && d.status !== 'downloading' && d.status !== 'combining') return false;
+      if (d.fileId === fileId) return true;
+      return Boolean(d.parts?.some((p) => p.fileId === fileId));
+    });
+  }
+
   private emitUpdate(): void {
     this.store.saveDownloads(this.items);
     this.emit('updated', this.items);
@@ -250,7 +259,10 @@ export class DesktopDownloadManager extends EventEmitter {
         await this.combineParts(partPaths, item.outputPath);
         item.status = 'completed';
         item.downloadedBytes = item.totalBytes;
-        this.logger.log('Download', `Completed combined file: ${item.outputPath}`);
+        this.logger.log('Download', `Completed combined file: ${item.outputPath} — purging TDLib part caches`);
+        for (const p of item.parts) {
+          if (p.fileId) void this.tdlib.deleteFile(p.fileId);
+        }
         this.emitUpdate();
       } else if (item.fileId) {
         const part: TelegramVideoPart = {
@@ -269,7 +281,8 @@ export class DesktopDownloadManager extends EventEmitter {
         item.status = 'completed';
         item.downloadedBytes = item.totalBytes;
         item.speedBytesPerSec = 0;
-        this.logger.log('Download', `Completed: ${item.outputPath}`);
+        this.logger.log('Download', `Completed: ${item.outputPath} — purging TDLib cache copy`);
+        void this.tdlib.deleteFile(item.fileId);
         this.emitUpdate();
       } else {
         throw new Error('Missing TDLib file ID');
