@@ -1,0 +1,191 @@
+import path from 'path';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
+import { LocalStore } from './store';
+import { TdlibService } from './tdlibService';
+import { StreamingProxy } from './streamingProxy';
+import { DesktopDownloadManager } from './downloadManager';
+import { fetchCinemetaCatalog, fetchDiscoveryRows, fetchSeriesMeta, searchCinemeta } from './cinemeta';
+import { launchExternalPlayer } from './playerHelper';
+import { TeleflixLogger } from './logger';
+import { AppSettings, MediaItem, SplitDownloadOptions } from './types';
+
+let mainWindow: BrowserWindow | null = null;
+let logger: TeleflixLogger;
+let store: LocalStore;
+let tdlib: TdlibService;
+let proxy: StreamingProxy;
+let downloads: DesktopDownloadManager;
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1320,
+    height: 840,
+    minWidth: 960,
+    minHeight: 620,
+    backgroundColor: '#0B0B0F',
+    title: 'TELEFLIX',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devUrl) {
+    void mainWindow.loadURL(devUrl);
+  } else {
+    void mainWindow.loadFile(path.join(__dirname, '..', 'dist-renderer', 'index.html'));
+  }
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+function registerIpc(): void {
+  tdlib.on('auth-status', (status) => {
+    mainWindow?.webContents.send('auth:status-changed', status);
+  });
+  downloads.on('updated', (items) => {
+    mainWindow?.webContents.send('downloads:updated', items);
+  });
+
+  ipcMain.handle('auth:status', () => tdlib.getAuthStatus());
+  ipcMain.handle('auth:init', (_, apiId: number, apiHash: string) => {
+    store.updateSettings({ apiId, apiHash });
+    return tdlib.init(apiId, apiHash);
+  });
+  ipcMain.handle('auth:phone', (_, phone: string) => tdlib.sendPhone(phone));
+  ipcMain.handle('auth:code', (_, code: string) => tdlib.sendCode(code));
+  ipcMain.handle('auth:password', (_, password: string) => tdlib.sendPassword(password));
+  ipcMain.handle('auth:logout', () => tdlib.logout());
+  ipcMain.handle('tdlib:clear-cache', () => tdlib.clearCache());
+
+  ipcMain.handle('telegram:channels', () => tdlib.listChannels());
+  ipcMain.handle('telegram:topics', (_, chatId: number) => tdlib.getForumTopics(chatId));
+  ipcMain.handle(
+    'telegram:channel-media',
+    (_, chatId: number, fromMessageId: number, limit: number, topicId = 0, query = '') =>
+      tdlib.fetchChannelMedia(
+        chatId,
+        fromMessageId,
+        limit,
+        topicId,
+        query,
+        (fileId) => proxy.getThumbnailUrl(fileId),
+        (fileId, fileName, fileSize) => proxy.getFileUrl(fileId, fileName, fileSize),
+        (parts, baseName) => proxy.getMergedUrl(parts, baseName),
+        (fileId, fileName, fileSize) => proxy.getZipUrl(fileId, fileName, fileSize)
+      )
+  );
+  ipcMain.handle(
+    'telegram:search-streams',
+    (_, title: string, year?: string, season?: number, episode?: number) =>
+      tdlib.searchMonitoredChannels(
+        store.getSettings().monitoredChannels,
+        title,
+        year,
+        season,
+        episode,
+        (fileId) => proxy.getThumbnailUrl(fileId),
+        (fileId, fileName, fileSize) => proxy.getFileUrl(fileId, fileName, fileSize),
+        (parts, baseName) => proxy.getMergedUrl(parts, baseName),
+        (fileId, fileName, fileSize) => proxy.getZipUrl(fileId, fileName, fileSize)
+      )
+  );
+
+  ipcMain.handle('cinemeta:discovery', (_, mode: 'home' | 'movies' | 'series' = 'home') => fetchDiscoveryRows(mode));
+  ipcMain.handle('cinemeta:catalog', (_, catalogId: string, skip: number) => fetchCinemetaCatalog(catalogId, skip));
+  ipcMain.handle('cinemeta:search', (_, query: string) => searchCinemeta(query));
+  ipcMain.handle('cinemeta:meta', (_, id: string, type: 'movie' | 'series') => fetchSeriesMeta(id, type));
+
+  ipcMain.handle('player:launch', async (_, item: MediaItem, startPositionMs: number) => {
+    const streamUrl =
+      item.streamUrl ||
+      (item.parts && item.parts.length > 1
+        ? proxy.getMergedUrl(item.parts, item.originalFileName || item.title)
+        : item.fileId
+        ? proxy.getFileUrl(item.fileId, item.originalFileName || item.title, item.fileSize || 0)
+        : '');
+    if (!streamUrl) throw new Error('No playable stream URL available');
+    store.addWatchHistory(item);
+    const result = await launchExternalPlayer(
+      streamUrl,
+      item.title,
+      startPositionMs,
+      store.getSettings(),
+      logger,
+      (posMs, durMs) => {
+        store.setResumePoint(item.id, posMs, durMs);
+      }
+    );
+    return { ...result, streamUrl };
+  });
+
+  ipcMain.handle('system:copy', (_, text: string) => {
+    clipboard.writeText(text);
+  });
+  ipcMain.handle('system:pick-folder', async () => {
+    const res = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] });
+    return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
+  });
+  ipcMain.handle('system:pick-exe', async () => {
+    const res = await dialog.showOpenDialog({
+      properties: ['openFile'],
+      filters: [{ name: 'Executables', extensions: ['exe', 'app', '*'] }]
+    });
+    return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
+  });
+  ipcMain.handle('system:show-in-folder', (_, filePath: string) => {
+    shell.showItemInFolder(filePath);
+  });
+
+  ipcMain.handle('downloads:list', () => downloads.getDownloads());
+  ipcMain.handle('downloads:enqueue', (_, item: MediaItem, options?: SplitDownloadOptions) =>
+    downloads.enqueueMediaItem(item, options)
+  );
+  ipcMain.handle('downloads:enqueue-batch', (_, items: MediaItem[]) => downloads.enqueueBatch(items));
+  ipcMain.handle('downloads:pause', (_, id: string) => downloads.pause(id));
+  ipcMain.handle('downloads:resume', (_, id: string) => downloads.resume(id));
+  ipcMain.handle('downloads:remove', (_, id: string, deleteFile: boolean) => downloads.remove(id, deleteFile));
+  ipcMain.handle('downloads:clear', () => downloads.clearAll());
+
+  ipcMain.handle('store:mylist', () => store.getMyList());
+  ipcMain.handle('store:toggle-mylist', (_, item: MediaItem) => store.toggleMyList(item));
+  ipcMain.handle('store:clear-mylist', () => store.clearMyList());
+  ipcMain.handle('store:history', () => store.getWatchHistory());
+  ipcMain.handle('store:remove-history', (_, id: string) => store.removeWatchHistory(id));
+  ipcMain.handle('store:clear-history', () => store.clearWatchHistory());
+  ipcMain.handle('store:get-resume', (_, id: string) => store.getResumePoint(id));
+  ipcMain.handle('store:reset-resume', (_, id: string) => store.setResumePoint(id, 0, 0));
+
+  ipcMain.handle('settings:get', () => store.getSettings());
+  ipcMain.handle('settings:update', (_, patch: Partial<AppSettings>) => store.updateSettings(patch));
+  ipcMain.handle('logs:get', () => logger.getLogs());
+  ipcMain.handle('logs:clear', () => logger.clear());
+}
+
+app.whenReady().then(async () => {
+  logger = new TeleflixLogger();
+  store = new LocalStore();
+  tdlib = new TdlibService(logger);
+  proxy = new StreamingProxy(tdlib, logger);
+  downloads = new DesktopDownloadManager(store, tdlib, logger);
+
+  await proxy.start();
+  registerIpc();
+  createWindow();
+
+  const s = store.getSettings();
+  if (s.apiId && s.apiHash) {
+    void tdlib.init(s.apiId, s.apiHash);
+  }
+});
+
+app.on('window-all-closed', () => {
+  proxy?.stop();
+  void tdlib?.close();
+  if (process.platform !== 'darwin') app.quit();
+});

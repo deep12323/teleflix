@@ -1,0 +1,1273 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { AppSettings, AuthStatus, DownloadItem, EpisodeItem, LogEntry, MediaItem, SeriesMeta, StreamMatch } from './types';
+
+type Tab = 'home' | 'movies' | 'series' | 'channels' | 'mylist' | 'history';
+
+function cleanTitle(name: string): string {
+  return name.replace(/^(📦|🗄️|📺)\s*/u, '').replace(/_+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function fmtBytes(bytes = 0): string {
+  if (!bytes || bytes <= 0) return '0 MB';
+  const gb = bytes / (1024 * 1024 * 1024);
+  if (gb >= 1) return `${gb.toFixed(2)} GB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function fmtTime(ms: number): string {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+}
+
+export default function App() {
+  const [tab, setTab] = useState<Tab>('home');
+  const [auth, setAuth] = useState<AuthStatus>({ state: 'unconfigured' });
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [rows, setRows] = useState<Array<{ title: string; catalogId: string; items: MediaItem[] }>>([]);
+  const [seeAllCatalog, setSeeAllCatalog] = useState<{ title: string; catalogId: string; items: MediaItem[]; skip: number } | null>(null);
+
+  const [channels, setChannels] = useState<MediaItem[]>([]);
+  const [activeChannel, setActiveChannel] = useState<MediaItem | null>(null);
+  const [topics, setTopics] = useState<MediaItem[]>([]);
+  const [activeTopic, setActiveTopic] = useState<MediaItem | null>(null);
+  const [channelItems, setChannelItems] = useState<MediaItem[]>([]);
+  const [channelSearch, setChannelSearch] = useState('');
+  const [lastMsgId, setLastMsgId] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  const [myList, setMyList] = useState<MediaItem[]>([]);
+  const [history, setHistory] = useState<MediaItem[]>([]);
+  const [downloads, setDownloads] = useState<DownloadItem[]>([]);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<MediaItem[] | null>(null);
+
+  // Multi-select batch download state
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedMap, setSelectedMap] = useState<Record<string, MediaItem>>({});
+
+  // Modals
+  const [contextItem, setContextItem] = useState<MediaItem | null>(null);
+  const [linkModal, setLinkModal] = useState<{ title: string; url: string } | null>(null);
+  const [infoModal, setInfoModal] = useState<MediaItem | null>(null);
+  const [resumePrompt, setResumePrompt] = useState<{ item: MediaItem; positionMs: number } | null>(null);
+  const [splitModal, setSplitModal] = useState<{ item: MediaItem; reverseOrder: boolean } | null>(null);
+  const [detailsMeta, setDetailsMeta] = useState<SeriesMeta | null>(null);
+  const [activeSeason, setActiveSeason] = useState<number>(1);
+  const [streamMatches, setStreamMatches] = useState<StreamMatch[] | null>(null);
+  const [matchingLabel, setMatchingLabel] = useState('');
+  const [matchingLoading, setMatchingLoading] = useState(false);
+
+  const [showDownloads, setShowDownloads] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showLogs, setShowLogs] = useState(false);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Login inputs
+  const [apiIdInput, setApiIdInput] = useState('');
+  const [apiHashInput, setApiHashInput] = useState('');
+  const [phoneInput, setPhoneInput] = useState('');
+  const [codeInput, setCodeInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
+  };
+
+  useEffect(() => {
+    void (async () => {
+      const [s, a, ml, h, dl, dRows] = await Promise.all([
+        window.teleflix.getSettings(),
+        window.teleflix.getAuthStatus(),
+        window.teleflix.getMyList(),
+        window.teleflix.getWatchHistory(),
+        window.teleflix.getDownloads(),
+        window.teleflix.getDiscoveryRows('home')
+      ]);
+      setSettings(s);
+      setApiIdInput(s.apiId ? String(s.apiId) : '');
+      setApiHashInput(s.apiHash || '');
+      setAuth(a);
+      setMyList(ml);
+      setHistory(h);
+      setDownloads(dl);
+      setRows(dRows);
+    })();
+
+    const offAuth = window.teleflix.onAuthStatus((status) => {
+      setAuth(status);
+      if (status.state === 'ready') {
+        void window.teleflix.listChannels().then(setChannels);
+      }
+    });
+    const offDl = window.teleflix.onDownloadsUpdated(setDownloads);
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectionMode(false);
+        setSelectedMap({});
+        setContextItem(null);
+        setLinkModal(null);
+        setInfoModal(null);
+        setSplitModal(null);
+        setResumePrompt(null);
+        setDetailsMeta(null);
+        setShowDownloads(false);
+        setShowSettings(false);
+        setShowLogs(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      offAuth();
+      offDl();
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
+  const myListIds = useMemo(() => new Set(myList.map((i) => i.id)), [myList]);
+  const selectedList = useMemo(() => Object.values(selectedMap), [selectedMap]);
+  const activeDlCount = useMemo(
+    () => downloads.filter((d) => d.status === 'downloading' || d.status === 'queued' || d.status === 'combining').length,
+    [downloads]
+  );
+
+  const loadDiscoveryMode = async (mode: 'home' | 'movies' | 'series') => {
+    setTab(mode);
+    setSearchResults(null);
+    setSeeAllCatalog(null);
+    setSelectionMode(false);
+    setSelectedMap({});
+    setLoading(true);
+    try {
+      setRows(await window.teleflix.getDiscoveryRows(mode));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const openChannelsTab = async () => {
+    setTab('channels');
+    setSearchResults(null);
+    setSeeAllCatalog(null);
+    setSelectionMode(false);
+    setSelectedMap({});
+    if (auth.state === 'ready') {
+      setLoading(true);
+      try {
+        setChannels(await window.teleflix.listChannels());
+      } finally {
+        setLoading(false);
+      }
+    }
+  };
+
+  const openChannel = async (ch: MediaItem) => {
+    if (!ch.chatId) return;
+    setActiveChannel(ch);
+    setActiveTopic(null);
+    setChannelSearch('');
+    setSelectionMode(false);
+    setSelectedMap({});
+    setLoading(true);
+    try {
+      if (ch.isForum) {
+        const t = await window.teleflix.getForumTopics(ch.chatId);
+        setTopics(t);
+        if (t.length > 0) {
+          setChannelItems([]);
+          setHasMore(false);
+          return;
+        }
+      } else {
+        setTopics([]);
+      }
+      const res = await window.teleflix.fetchChannelMedia(ch.chatId, 0, 60, 0, '');
+      setChannelItems(res.items);
+      setLastMsgId(res.lastMessageId);
+      setHasMore(res.hasMore);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const openTopic = async (topic: MediaItem) => {
+    if (!activeChannel?.chatId || !topic.topicId) return;
+    setActiveTopic(topic);
+    setLoading(true);
+    try {
+      const res = await window.teleflix.fetchChannelMedia(activeChannel.chatId, 0, 60, topic.topicId, '');
+      setChannelItems(res.items);
+      setLastMsgId(res.lastMessageId);
+      setHasMore(res.hasMore);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const runChannelSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeChannel?.chatId) return;
+    setLoading(true);
+    try {
+      const res = await window.teleflix.fetchChannelMedia(
+        activeChannel.chatId,
+        0,
+        60,
+        activeTopic?.topicId || 0,
+        channelSearch
+      );
+      setChannelItems(res.items);
+      setLastMsgId(res.lastMessageId);
+      setHasMore(res.hasMore);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const loadMoreChannel = async () => {
+    if (!activeChannel?.chatId || !hasMore || loading) return;
+    setLoading(true);
+    try {
+      const res = await window.teleflix.fetchChannelMedia(
+        activeChannel.chatId,
+        lastMsgId,
+        60,
+        activeTopic?.topicId || 0,
+        channelSearch
+      );
+      setChannelItems((prev) => [...prev, ...res.items]);
+      setLastMsgId(res.lastMessageId);
+      setHasMore(res.hasMore);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!searchQuery.trim()) {
+      setSearchResults(null);
+      return;
+    }
+    setLoading(true);
+    try {
+      const results = await window.teleflix.searchCinemeta(searchQuery);
+      setSearchResults(results);
+      setSeeAllCatalog(null);
+      setTab('home');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const openDetails = async (item: MediaItem) => {
+    const type = item.type === 'series' ? 'series' : 'movie';
+    setStreamMatches(null);
+    setMatchingLabel('');
+    try {
+      const meta = await window.teleflix.getSeriesMeta(item.id, type);
+      setDetailsMeta(meta);
+      const seasonNums = Object.keys(meta.seasons).map(Number).sort((a, b) => a - b);
+      setActiveSeason(seasonNums[0] || 1);
+    } catch {
+      setInfoModal(item);
+    }
+  };
+
+  const findStreamsFor = async (title: string, year?: string, season?: number, episode?: number) => {
+    if (auth.state !== 'ready') {
+      showToast('Connect Telegram (TDLib) in Settings first');
+      return;
+    }
+    setMatchingLoading(true);
+    setMatchingLabel(season && episode ? `${title} S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}` : title);
+    try {
+      const matches = await window.teleflix.searchStreams(title, year, season, episode);
+      setStreamMatches(matches);
+    } finally {
+      setMatchingLoading(false);
+    }
+  };
+
+  const launchPlayWithResumeCheck = async (item: MediaItem) => {
+    const saved = await window.teleflix.getResumePoint(item.id);
+    if (saved && saved.positionMs > 3000 && !settings?.alwaysResume) {
+      setResumePrompt({ item, positionMs: saved.positionMs });
+      return;
+    }
+    const startMs = saved && saved.positionMs > 3000 ? saved.positionMs : 0;
+    await doLaunchPlay(item, startMs);
+  };
+
+  const doLaunchPlay = async (item: MediaItem, startMs: number) => {
+    try {
+      const res = await window.teleflix.playItem(item, startMs);
+      setHistory(await window.teleflix.getWatchHistory());
+      showToast(`Opened in ${res.launched}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to launch player');
+    }
+  };
+
+  const requestDownload = (item: MediaItem) => {
+    if (item.parts && item.parts.length > 1) {
+      setSplitModal({ item, reverseOrder: false });
+      return;
+    }
+    void window.teleflix.enqueueDownload(item);
+    showToast('Queued for download');
+  };
+
+  const toggleSelect = (item: MediaItem) => {
+    setSelectedMap((prev) => {
+      const next = { ...prev };
+      if (next[item.id]) delete next[item.id];
+      else next[item.id] = item;
+      return next;
+    });
+  };
+
+  const handleCardClick = async (item: MediaItem) => {
+    if (selectionMode && item.type !== 'channel' && item.type !== 'topic') {
+      toggleSelect(item);
+      return;
+    }
+    if (item.type === 'channel') {
+      void openChannel(item);
+      return;
+    }
+    if (item.type === 'topic') {
+      void openTopic(item);
+      return;
+    }
+    if (item.type === 'telegram_media' || item.type === 'history_group') {
+      await launchPlayWithResumeCheck(item);
+      return;
+    }
+    await openDetails(item);
+  };
+
+  const handleToggleBookmark = async (e: React.MouseEvent, item: MediaItem) => {
+    e.stopPropagation();
+    const res = await window.teleflix.toggleMyList(item);
+    setMyList(res.items);
+    showToast(res.bookmarked ? 'Added to My List' : 'Removed from My List');
+  };
+
+  const handleBatchDownload = async () => {
+    const added = await window.teleflix.enqueueBatchDownload(selectedList);
+    setSelectionMode(false);
+    setSelectedMap({});
+    showToast(`Queued ${added.length} download${added.length === 1 ? '' : 's'}`);
+  };
+
+  const toggleMonitoredChannel = async (chatIdStr: string) => {
+    if (!settings) return;
+    const set = new Set(settings.monitoredChannels);
+    if (set.has(chatIdStr)) set.delete(chatIdStr);
+    else set.add(chatIdStr);
+    setSettings(await window.teleflix.updateSettings({ monitoredChannels: [...set] }));
+  };
+
+  const visibleSelectable = useMemo(() => {
+    if (tab === 'channels' && activeChannel) return channelItems;
+    if (tab === 'mylist') return myList;
+    if (tab === 'history') return history;
+    return [];
+  }, [tab, activeChannel, channelItems, myList, history]);
+
+  const heroItem = useMemo(() => {
+    if ((tab === 'home' || tab === 'movies' || tab === 'series') && searchResults === null && !seeAllCatalog) {
+      return rows[0]?.items[0] || null;
+    }
+    return null;
+  }, [tab, searchResults, seeAllCatalog, rows]);
+
+  const renderCard = (item: MediaItem, isVideo = false) => {
+    const isSelected = Boolean(selectedMap[item.id]);
+    const isBookmarked = myListIds.has(item.id);
+
+    return (
+      <div
+        key={item.id}
+        className={`media-card ${selectionMode && isSelected ? 'selected' : ''}`}
+        onClick={() => void handleCardClick(item)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setContextItem(item);
+        }}
+      >
+        <div className="card-badge-tl">
+          {selectionMode ? (
+            <div className={`check-circle ${isSelected ? 'checked' : ''}`}>{isSelected ? '✓' : ''}</div>
+          ) : (
+            item.type === 'telegram_media' && (
+              <button
+                className="mini-btn"
+                title="Download"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  requestDownload(item);
+                }}
+              >
+                ↓
+              </button>
+            )
+          )}
+        </div>
+
+        <div className="card-badge-tr">
+          {!selectionMode && (
+            <>
+              <button className="mini-btn" title="My List" onClick={(e) => void handleToggleBookmark(e, item)}>
+                {isBookmarked ? '★' : '☆'}
+              </button>
+              <button
+                className="mini-btn"
+                title="More actions"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setContextItem(item);
+                }}
+              >
+                ⋯
+              </button>
+            </>
+          )}
+        </div>
+
+        {item.posterUrl ? (
+          <img className={isVideo ? 'thumb-video' : 'thumb-poster'} src={item.posterUrl} alt={item.title} loading="lazy" />
+        ) : (
+          <div className={isVideo ? 'thumb-video' : 'thumb-poster'} style={{ display: 'grid', placeItems: 'center', fontSize: 32, color: '#4b5563' }}>
+            ▶
+          </div>
+        )}
+
+        <div className="card-body">
+          <div className="card-title">{cleanTitle(item.title)}</div>
+          <div className="card-meta">
+            {[item.year, item.rating].filter(Boolean).join('  •  ') || (item.fileSize ? fmtBytes(item.fileSize) : item.type)}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="app-shell">
+      <header className="header">
+        <div className="brand" onClick={() => void loadDiscoveryMode('home')}>
+          TELEFLIX
+        </div>
+
+        <div className="nav-pills">
+          <button className={`pill-btn ${tab === 'home' ? 'active' : ''}`} onClick={() => void loadDiscoveryMode('home')}>Home</button>
+          <button className={`pill-btn ${tab === 'movies' ? 'active' : ''}`} onClick={() => void loadDiscoveryMode('movies')}>Movies</button>
+          <button className={`pill-btn ${tab === 'series' ? 'active' : ''}`} onClick={() => void loadDiscoveryMode('series')}>TV Series</button>
+          <button className={`pill-btn ${tab === 'channels' ? 'active' : ''}`} onClick={() => void openChannelsTab()}>Channels</button>
+          <button className={`pill-btn ${tab === 'mylist' ? 'active' : ''}`} onClick={() => { setTab('mylist'); setSelectionMode(false); setSelectedMap({}); }}>My List ({myList.length})</button>
+          <button className={`pill-btn ${tab === 'history' ? 'active' : ''}`} onClick={() => { setTab('history'); setSelectionMode(false); setSelectedMap({}); }}>History</button>
+        </div>
+
+        <form className="search-wrap" onSubmit={(e) => void handleSearch(e)}>
+          <input
+            className="search-input"
+            placeholder="Search movies & series..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+          <button className="icon-btn" type="submit">Search</button>
+        </form>
+
+        <button className="icon-btn" onClick={() => setShowDownloads(true)}>
+          ↓ Downloads{activeDlCount > 0 ? ` (${activeDlCount})` : ''}
+        </button>
+        <button className="icon-btn" onClick={() => setShowSettings(true)}>⚙</button>
+      </header>
+
+      <main className="content">
+        {/* Search results */}
+        {searchResults !== null && (
+          <>
+            <div className="subbar">
+              <div className="subbar-title">Search: "{searchQuery}" ({searchResults.length})</div>
+              <button className="btn-secondary" onClick={() => setSearchResults(null)}>Clear Search</button>
+            </div>
+            <div className="poster-grid">{searchResults.map((i) => renderCard(i, false))}</div>
+          </>
+        )}
+
+        {/* See All catalog view */}
+        {searchResults === null && seeAllCatalog && (
+          <>
+            <div className="subbar">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <button className="btn-secondary" onClick={() => setSeeAllCatalog(null)}>← Back</button>
+                <div className="subbar-title">{seeAllCatalog.title}</div>
+              </div>
+            </div>
+            <div className="poster-grid">{seeAllCatalog.items.map((i) => renderCard(i, false))}</div>
+            <div style={{ textAlign: 'center', marginTop: 20 }}>
+              <button
+                className="btn-secondary"
+                disabled={loading}
+                onClick={async () => {
+                  const nextSkip = seeAllCatalog.skip + 25;
+                  setLoading(true);
+                  try {
+                    const more = await window.teleflix.getCatalog(seeAllCatalog.catalogId, nextSkip);
+                    setSeeAllCatalog((prev) => (prev ? { ...prev, items: [...prev.items, ...more], skip: nextSkip } : null));
+                  } finally {
+                    setLoading(false);
+                  }
+                }}
+              >
+                {loading ? 'Loading...' : 'Load More'}
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* Discovery rows with Hero Billboard */}
+        {(tab === 'home' || tab === 'movies' || tab === 'series') && searchResults === null && !seeAllCatalog && (
+          <>
+            {heroItem && (
+              <div
+                className="hero"
+                style={{ backgroundImage: `url(${heroItem.backgroundUrl || heroItem.posterUrl})` }}
+              >
+                <div className="hero-overlay" />
+                <div className="hero-content">
+                  <div className="hero-badge">🔥 FEATURED</div>
+                  <div className="hero-title">{heroItem.title}</div>
+                  <div className="hero-meta">
+                    {[heroItem.year, heroItem.rating ? `⭐ ${heroItem.rating}` : ''].filter(Boolean).join('  •  ')}
+                  </div>
+                  <div className="hero-overview">{heroItem.overview}</div>
+                  <div style={{ display: 'flex', gap: 10 }}>
+                    <button className="btn-primary" onClick={() => void openDetails(heroItem)}>▶ View & Find Streams</button>
+                    <button className="btn-secondary" onClick={(e) => void handleToggleBookmark(e, heroItem)}>
+                      {myListIds.has(heroItem.id) ? '✓ In My List' : '+ My List'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {rows.map((row) => (
+              <section className="row-section" key={row.catalogId}>
+                <div className="row-header">
+                  <div className="row-title">{row.title}</div>
+                  <button
+                    className="btn-secondary"
+                    style={{ padding: '4px 10px', fontSize: 11.5 }}
+                    onClick={async () => {
+                      const items = await window.teleflix.getCatalog(row.catalogId, 0);
+                      setSeeAllCatalog({ title: row.title, catalogId: row.catalogId, items, skip: 0 });
+                    }}
+                  >
+                    See All ›
+                  </button>
+                </div>
+                <div className="h-scroll">{row.items.map((i) => renderCard(i, false))}</div>
+              </section>
+            ))}
+          </>
+        )}
+
+        {/* Channels Tab */}
+        {tab === 'channels' && auth.state !== 'ready' && (
+          <div className="empty-state">
+            <p style={{ marginBottom: 14 }}>Connect your Telegram account via TDLib in Settings to browse channels and stream videos.</p>
+            <button className="btn-primary" onClick={() => setShowSettings(true)}>Connect Telegram (TDLib)</button>
+          </div>
+        )}
+
+        {tab === 'channels' && auth.state === 'ready' && !activeChannel && (
+          <>
+            <div className="subbar">
+              <div className="subbar-title">
+                Telegram Channels ({channels.length}) • {settings?.monitoredChannels.length || 0} monitored for stream matching
+              </div>
+              <button className="btn-secondary" onClick={() => void openChannelsTab()}>Refresh</button>
+            </div>
+            <div className="channel-list">
+              {channels.map((ch) => {
+                const isMonitored = settings?.monitoredChannels.includes(ch.id) || false;
+                return (
+                  <div key={ch.id} className="channel-card" onClick={() => void openChannel(ch)}>
+                    <div style={{ flex: 1 }}>
+                      <div style={{ fontWeight: 700, marginBottom: 2 }}>{ch.title}</div>
+                      <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{ch.rating} • {ch.overview}</div>
+                    </div>
+                    <button
+                      className={isMonitored ? 'btn-blue' : 'btn-secondary'}
+                      style={{ padding: '4px 9px', fontSize: 11 }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void toggleMonitoredChannel(ch.id);
+                      }}
+                    >
+                      {isMonitored ? '✓ Monitored' : '+ Monitor'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+
+        {/* Forum topics inside active channel */}
+        {tab === 'channels' && auth.state === 'ready' && activeChannel && topics.length > 0 && !activeTopic && (
+          <>
+            <div className="subbar">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <button className="btn-secondary" onClick={() => { setActiveChannel(null); setTopics([]); }}>← Channels</button>
+                <div className="subbar-title">{activeChannel.title} — Topics ({topics.length})</div>
+              </div>
+            </div>
+            <div className="channel-list">
+              {topics.map((t) => (
+                <div key={t.id} className="channel-card" onClick={() => void openTopic(t)}>
+                  <div>
+                    <div style={{ fontWeight: 700 }}>{t.title}</div>
+                    <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t.rating} • {t.overview}</div>
+                  </div>
+                  <span style={{ color: 'var(--accent-blue)' }}>→</span>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+
+        {/* Channel / Topic Video Grid */}
+        {tab === 'channels' && auth.state === 'ready' && activeChannel && (topics.length === 0 || activeTopic) && (
+          <>
+            <div className="subbar">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <button
+                  className="btn-secondary"
+                  onClick={() => {
+                    if (activeTopic) {
+                      setActiveTopic(null);
+                      setChannelItems([]);
+                    } else {
+                      setActiveChannel(null);
+                    }
+                    setSelectionMode(false);
+                    setSelectedMap({});
+                  }}
+                >
+                  ← {activeTopic ? 'Topics' : 'Channels'}
+                </button>
+                <div className="subbar-title">{activeTopic ? `${activeChannel.title} / ${activeTopic.title}` : activeChannel.title}</div>
+              </div>
+
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <form onSubmit={(e) => void runChannelSearch(e)} style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    className="search-input"
+                    style={{ width: 190 }}
+                    placeholder="Filter in channel..."
+                    value={channelSearch}
+                    onChange={(e) => setChannelSearch(e.target.value)}
+                  />
+                  <button className="btn-secondary" type="submit">Go</button>
+                </form>
+                <button
+                  className="btn-blue"
+                  onClick={() => {
+                    setSelectionMode((prev) => !prev);
+                    setSelectedMap({});
+                  }}
+                >
+                  {selectionMode ? 'Exit Select' : '☑ Select Multiple'}
+                </button>
+              </div>
+            </div>
+
+            <div className="video-grid">{channelItems.map((i) => renderCard(i, true))}</div>
+            {hasMore && (
+              <div style={{ textAlign: 'center', marginTop: 20 }}>
+                <button className="btn-secondary" disabled={loading} onClick={() => void loadMoreChannel()}>
+                  {loading ? 'Loading...' : 'Load More Videos'}
+                </button>
+              </div>
+            )}
+          </>
+        )}
+
+        {/* My List */}
+        {tab === 'mylist' && (
+          <>
+            <div className="subbar">
+              <div className="subbar-title">My List ({myList.length})</div>
+              {myList.length > 0 && (
+                <button className="btn-secondary" onClick={async () => { await window.teleflix.clearMyList(); setMyList([]); showToast('My List cleared'); }}>
+                  Clear My List
+                </button>
+              )}
+            </div>
+            {myList.length === 0 ? (
+              <div className="empty-state">Your List is empty. Click ☆ on any card to bookmark it.</div>
+            ) : (
+              <div className="poster-grid">{myList.map((i) => renderCard(i, i.type === 'telegram_media'))}</div>
+            )}
+          </>
+        )}
+
+        {/* Watch History */}
+        {tab === 'history' && (
+          <>
+            <div className="subbar">
+              <div className="subbar-title">Watch History ({history.length})</div>
+              {history.length > 0 && (
+                <button className="btn-secondary" onClick={async () => { await window.teleflix.clearWatchHistory(); setHistory([]); showToast('Watch history cleared'); }}>
+                  Clear History
+                </button>
+              )}
+            </div>
+            {history.length === 0 ? (
+              <div className="empty-state">Watch history is empty.</div>
+            ) : (
+              <div className="video-grid">{history.map((i) => renderCard(i, i.type === 'telegram_media'))}</div>
+            )}
+          </>
+        )}
+      </main>
+
+      {/* Multi-Select Bottom Bar */}
+      {selectionMode && (
+        <div className="selection-bar">
+          <button className="btn-secondary" onClick={() => { setSelectionMode(false); setSelectedMap({}); }}>✕</button>
+          <div style={{ fontWeight: 700, flex: 1 }}>{selectedList.length} selected</div>
+          <button
+            className="btn-blue"
+            onClick={() => {
+              const allSelected = visibleSelectable.length > 0 && visibleSelectable.every((i) => selectedMap[i.id]);
+              if (allSelected) setSelectedMap({});
+              else {
+                const next: Record<string, MediaItem> = {};
+                visibleSelectable.forEach((i) => (next[i.id] = i));
+                setSelectedMap(next);
+              }
+            }}
+          >
+            {visibleSelectable.length > 0 && visibleSelectable.every((i) => selectedMap[i.id]) ? 'Clear' : 'Select All'}
+          </button>
+          <button className="btn-primary" disabled={selectedList.length === 0} onClick={() => void handleBatchDownload()}>
+            ↓ Download ({selectedList.length})
+          </button>
+        </div>
+      )}
+
+      {/* Movie / Series Details & Episode Matcher Modal */}
+      {detailsMeta && (
+        <div className="modal-backdrop" onClick={() => setDetailsMeta(null)}>
+          <div className="modal-card" style={{ width: 'min(760px, 100%)' }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', gap: 16, marginBottom: 14 }}>
+              {detailsMeta.posterUrl && (
+                <img src={detailsMeta.posterUrl} alt={detailsMeta.title} style={{ width: 120, borderRadius: 12, objectFit: 'cover' }} />
+              )}
+              <div style={{ flex: 1 }}>
+                <div style={{ fontSize: 22, fontWeight: 800, marginBottom: 4 }}>{detailsMeta.title}</div>
+                <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                  {[detailsMeta.year, detailsMeta.rating ? `⭐ ${detailsMeta.rating}` : '', detailsMeta.genres.join(', ')].filter(Boolean).join('  •  ')}
+                </div>
+                <div style={{ fontSize: 13, color: '#cbd5e1', lineHeight: 1.4, marginBottom: 12 }}>{detailsMeta.overview}</div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  {detailsMeta.type === 'movie' && (
+                    <button className="btn-primary" onClick={() => void findStreamsFor(detailsMeta.title, detailsMeta.year)}>
+                      🔍 Find Telegram Streams
+                    </button>
+                  )}
+                  <button className="btn-secondary" onClick={() => setDetailsMeta(null)}>Close</button>
+                </div>
+              </div>
+            </div>
+
+            {streamMatches !== null && (
+              <div style={{ marginBottom: 14 }}>
+                <div style={{ fontWeight: 700, marginBottom: 8 }}>
+                  Telegram Streams for "{matchingLabel}" ({streamMatches.length})
+                </div>
+                {matchingLoading ? (
+                  <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>Searching monitored channels...</div>
+                ) : streamMatches.length === 0 ? (
+                  <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>No matching streams found in monitored channels.</div>
+                ) : (
+                  streamMatches.map((m) => (
+                    <div key={m.item.id} className="ep-row">
+                      <div style={{ flex: 1 }}>
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>{cleanTitle(m.item.title)}</div>
+                        <div style={{ fontSize: 11.5, color: 'var(--success)' }}>
+                          {m.quality} • {fmtBytes(m.item.fileSize)} • {m.channelTitle} • Match {m.score}
+                        </div>
+                      </div>
+                      <button className="btn-primary" style={{ padding: '6px 10px' }} onClick={() => void launchPlayWithResumeCheck(m.item)}>▶ Play</button>
+                      <button className="btn-blue" style={{ padding: '6px 10px' }} onClick={() => requestDownload(m.item)}>↓</button>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {detailsMeta.type === 'series' && Object.keys(detailsMeta.seasons).length > 0 && (
+              <>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
+                  {Object.keys(detailsMeta.seasons).map(Number).sort((a, b) => a - b).map((s) => (
+                    <button key={s} className={`pill-btn ${activeSeason === s ? 'active' : ''}`} onClick={() => setActiveSeason(s)}>
+                      Season {s}
+                    </button>
+                  ))}
+                </div>
+                {(detailsMeta.seasons[activeSeason] || []).map((ep: EpisodeItem) => (
+                  <div key={ep.id} className="ep-row">
+                    <div style={{ flex: 1 }}>
+                      <div style={{ fontSize: 13, fontWeight: 600 }}>
+                        E{String(ep.episode).padStart(2, '0')} • {ep.title}
+                      </div>
+                      {ep.overview && <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{ep.overview}</div>}
+                    </div>
+                    <button className="btn-blue" onClick={() => void findStreamsFor(detailsMeta.title, detailsMeta.year, ep.season, ep.episode)}>
+                      Find Streams
+                    </button>
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Resume Playback Prompt Modal */}
+      {resumePrompt && (
+        <div className="modal-backdrop" onClick={() => setResumePrompt(null)}>
+          <div className="modal-card" style={{ width: 'min(440px, 100%)' }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ fontWeight: 700, fontSize: 17, marginBottom: 8 }}>▶ Resume Playback</div>
+            <div style={{ fontSize: 13, color: '#cbd5e1', marginBottom: 16 }}>
+              You previously watched <b>{cleanTitle(resumePrompt.item.title)}</b> up to <b>{fmtTime(resumePrompt.positionMs)}</b>.
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button className="btn-secondary" onClick={() => setResumePrompt(null)}>Cancel</button>
+              <button
+                className="btn-secondary"
+                onClick={async () => {
+                  const target = resumePrompt.item;
+                  setResumePrompt(null);
+                  await window.teleflix.resetResumePoint(target.id);
+                  await doLaunchPlay(target, 0);
+                }}
+              >
+                Start Over
+              </button>
+              <button
+                className="btn-primary"
+                onClick={async () => {
+                  const target = resumePrompt;
+                  setResumePrompt(null);
+                  await doLaunchPlay(target.item, target.positionMs);
+                }}
+              >
+                Resume ({fmtTime(resumePrompt.positionMs)})
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Split-Pack Download Options Modal */}
+      {splitModal && (
+        <div className="modal-backdrop" onClick={() => setSplitModal(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div style={{ fontWeight: 700, fontSize: 17, marginBottom: 4 }}>📦 Split Pack Download Options</div>
+            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 12 }}>
+              {cleanTitle(splitModal.item.title)} • {splitModal.item.parts?.length} parts • {fmtBytes(splitModal.item.fileSize)}
+            </div>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, marginBottom: 14, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={splitModal.reverseOrder}
+                onChange={(e) => setSplitModal({ ...splitModal, reverseOrder: e.target.checked })}
+              />
+              Reverse part order before combining / downloading
+            </label>
+            <div
+              className="sheet-action"
+              onClick={() => {
+                void window.teleflix.enqueueDownload(splitModal.item, { mode: 'combine', reverseOrder: splitModal.reverseOrder });
+                showToast('Queued combined split-pack download');
+                setSplitModal(null);
+              }}
+            >
+              <div className="action-icon" style={{ background: 'rgba(229,9,20,0.2)', color: '#f87171' }}>⚡</div>
+              <div>
+                <div style={{ fontWeight: 600 }}>Combine & Save as 1 Video File</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Downloads all parts and merges sequentially</div>
+              </div>
+            </div>
+            <div
+              className="sheet-action"
+              onClick={() => {
+                void window.teleflix.enqueueDownload(splitModal.item, { mode: 'separate', reverseOrder: splitModal.reverseOrder });
+                showToast(`Queued ${splitModal.item.parts?.length} separate parts`);
+                setSplitModal(null);
+              }}
+            >
+              <div className="action-icon" style={{ background: 'rgba(59,130,246,0.2)', color: '#60a5fa' }}>📂</div>
+              <div>
+                <div style={{ fontWeight: 600 }}>Download Parts Separately</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Saves each part as its own file</div>
+              </div>
+            </div>
+            <button className="btn-secondary" style={{ width: '100%', marginTop: 6 }} onClick={() => setSplitModal(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+
+      {/* Context Action Sheet Modal */}
+      {contextItem && (
+        <div className="modal-backdrop" onClick={() => setContextItem(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 4 }}>{cleanTitle(contextItem.title)}</div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 14 }}>
+              {[contextItem.year, contextItem.rating].filter(Boolean).join(' • ') || contextItem.type}
+            </div>
+
+            {contextItem.type !== 'channel' && contextItem.type !== 'topic' && (
+              <div className="sheet-action" onClick={() => { setSelectionMode(true); setSelectedMap({ [contextItem.id]: contextItem }); setContextItem(null); }}>
+                <div className="action-icon" style={{ background: 'rgba(59,130,246,0.2)', color: '#60a5fa' }}>☑</div>
+                <div>
+                  <div style={{ fontWeight: 600 }}>Select Multiple Videos</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Pick multiple videos to batch download</div>
+                </div>
+              </div>
+            )}
+
+            {contextItem.type === 'telegram_media' && (
+              <div className="sheet-action" onClick={() => { const t = contextItem; setContextItem(null); requestDownload(t); }}>
+                <div className="action-icon" style={{ background: 'rgba(34,197,94,0.2)', color: '#4ade80' }}>↓</div>
+                <div>
+                  <div style={{ fontWeight: 600 }}>Download This Video</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Save offline via TDLib</div>
+                </div>
+              </div>
+            )}
+
+            {contextItem.streamUrl && (
+              <div className="sheet-action" onClick={() => { setLinkModal({ title: cleanTitle(contextItem.title), url: contextItem.streamUrl! }); setContextItem(null); }}>
+                <div className="action-icon" style={{ background: 'rgba(59,130,246,0.2)', color: '#60a5fa' }}>🔗</div>
+                <div>
+                  <div style={{ fontWeight: 600 }}>Copy / View Stream Link</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Local on-device proxy URL</div>
+                </div>
+              </div>
+            )}
+
+            <div className="sheet-action" onClick={() => { setInfoModal(contextItem); setContextItem(null); }}>
+              <div className="action-icon" style={{ background: 'rgba(156,163,175,0.2)', color: '#cbd5e1' }}>i</div>
+              <div>
+                <div style={{ fontWeight: 600 }}>File / Media Info</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Filename, size, IDs & parts</div>
+              </div>
+            </div>
+
+            {tab === 'history' && (
+              <div className="sheet-action danger" onClick={async () => { setHistory(await window.teleflix.removeWatchHistory(contextItem.id)); setContextItem(null); showToast('Removed from Watch History'); }}>
+                <div className="action-icon" style={{ background: 'rgba(229,9,20,0.25)', color: '#f87171' }}>🗑</div>
+                <div>
+                  <div style={{ fontWeight: 600, color: '#fca5a5' }}>Remove from Watch History</div>
+                  <div style={{ fontSize: 11.5, color: '#fca5a5' }}>Also resets saved resume progress</div>
+                </div>
+              </div>
+            )}
+
+            <button className="btn-secondary" style={{ width: '100%', marginTop: 6 }} onClick={() => setContextItem(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+
+      {/* Stream Link Modal */}
+      {linkModal && (
+        <div className="modal-backdrop" onClick={() => setLinkModal(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div style={{ fontWeight: 700, fontSize: 16 }}>🔗 Stream Link</div>
+            <div className="mono-box">{linkModal.url}</div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button className="btn-secondary" onClick={() => setLinkModal(null)}>Close</button>
+              <button className="btn-primary" onClick={async () => { await window.teleflix.copyText(linkModal.url); showToast('Stream link copied'); setLinkModal(null); }}>Copy Link</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* File / Media Info Modal */}
+      {infoModal && (
+        <div className="modal-backdrop" onClick={() => setInfoModal(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div style={{ fontWeight: 700, fontSize: 16 }}>ℹ️ File / Media Info</div>
+            <div className="mono-box">
+              {[
+                `Title: ${infoModal.title}`,
+                infoModal.originalFileName ? `File: ${infoModal.originalFileName}` : '',
+                `Type: ${infoModal.type}`,
+                infoModal.fileSize ? `Size: ${fmtBytes(infoModal.fileSize)} (${infoModal.fileSize.toLocaleString()} bytes)` : '',
+                infoModal.mimeType ? `MIME: ${infoModal.mimeType}` : '',
+                infoModal.chatId ? `Chat ID: ${infoModal.chatId}` : '',
+                infoModal.messageId ? `Message ID: ${infoModal.messageId}` : '',
+                infoModal.fileId ? `File ID: ${infoModal.fileId}` : '',
+                infoModal.parts && infoModal.parts.length > 0
+                  ? `\nParts (${infoModal.parts.length}):\n` + infoModal.parts.map((p, idx) => `  ${idx + 1}. ${p.fileName} (${fmtBytes(p.fileSize)})`).join('\n')
+                  : '',
+                infoModal.overview ? `\nDetails:\n${infoModal.overview}` : ''
+              ].filter(Boolean).join('\n')}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button className="btn-secondary" onClick={() => setInfoModal(null)}>Close</button>
+              <button className="btn-primary" onClick={async () => { await window.teleflix.copyText(JSON.stringify(infoModal, null, 2)); showToast('Media info copied'); }}>Copy Info</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Downloads Modal */}
+      {showDownloads && (
+        <div className="modal-backdrop" onClick={() => setShowDownloads(false)}>
+          <div className="modal-card" style={{ width: 'min(640px, 100%)' }} onClick={(e) => e.stopPropagation()}>
+            <div className="subbar">
+              <div style={{ fontWeight: 700, fontSize: 17 }}>Downloads ({downloads.length})</div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                {downloads.length > 0 && <button className="btn-secondary" onClick={() => void window.teleflix.clearAllDownloads()}>Clear All</button>}
+                <button className="btn-secondary" onClick={() => setShowDownloads(false)}>Close</button>
+              </div>
+            </div>
+            {downloads.length === 0 ? (
+              <div className="empty-state">No downloads yet.</div>
+            ) : (
+              downloads.map((d) => {
+                const pct = d.totalBytes > 0 ? Math.min(100, Math.round((d.downloadedBytes / d.totalBytes) * 100)) : 0;
+                return (
+                  <div key={d.id} className="dl-row">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
+                      <div style={{ fontWeight: 600, fontSize: 13 }}>{cleanTitle(d.title)}</div>
+                      <div style={{ fontSize: 12, color: d.status === 'completed' ? 'var(--success)' : 'var(--text-secondary)' }}>
+                        {d.status.toUpperCase()} {d.status === 'downloading' ? `• ${fmtBytes(d.speedBytesPerSec)}/s` : ''}
+                      </div>
+                    </div>
+                    <div className="progress-track"><div className="progress-fill" style={{ width: `${d.status === 'completed' ? 100 : pct}%` }} /></div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
+                      <span style={{ color: 'var(--text-secondary)' }}>{fmtBytes(d.downloadedBytes)} / {fmtBytes(d.totalBytes)} ({pct}%){d.error ? ` • ${d.error}` : ''}</span>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        {(d.status === 'downloading' || d.status === 'queued') && <button className="btn-secondary" onClick={() => void window.teleflix.pauseDownload(d.id)}>Pause</button>}
+                        {(d.status === 'paused' || d.status === 'failed') && <button className="btn-blue" onClick={() => void window.teleflix.resumeDownload(d.id)}>Resume</button>}
+                        {d.status === 'completed' && <button className="btn-blue" onClick={() => void window.teleflix.showInFolder(d.outputPath)}>Show File</button>}
+                        <button className="btn-secondary" onClick={() => void window.teleflix.removeDownload(d.id, false)}>Remove</button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Settings & TDLib Login Modal */}
+      {showSettings && settings && (
+        <div className="modal-backdrop" onClick={() => setShowSettings(false)}>
+          <div className="modal-card" style={{ width: 'min(600px, 100%)' }} onClick={(e) => e.stopPropagation()}>
+            <div className="subbar">
+              <div style={{ fontWeight: 700, fontSize: 17 }}>Settings & Telegram (TDLib)</div>
+              <button className="btn-secondary" onClick={() => setShowSettings(false)}>Close</button>
+            </div>
+
+            <div style={{ padding: 12, borderRadius: 12, background: 'var(--card)', border: '1px solid var(--stroke)', marginBottom: 14 }}>
+              <div style={{ fontWeight: 700, marginBottom: 6 }}>
+                TDLib Status: <span style={{ color: auth.state === 'ready' ? 'var(--success)' : 'var(--warning)' }}>{auth.state}</span>
+              </div>
+              {auth.user && (
+                <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 8 }}>
+                  Logged in as {auth.user.firstName} {auth.user.lastName || ''} {auth.user.username ? `(@${auth.user.username})` : ''}
+                </div>
+              )}
+              {auth.message && <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 8 }}>{auth.message}</div>}
+
+              {(auth.state === 'unconfigured' || auth.state === 'error' || auth.state === 'closed') && (
+                <>
+                  <div className="field"><label>Telegram API ID (my.telegram.org)</label><input value={apiIdInput} onChange={(e) => setApiIdInput(e.target.value)} /></div>
+                  <div className="field"><label>Telegram API Hash</label><input value={apiHashInput} onChange={(e) => setApiHashInput(e.target.value)} /></div>
+                  <button
+                    className="btn-primary"
+                    onClick={() => {
+                      const parsedId = parseInt(apiIdInput.trim(), 10);
+                      if (!parsedId || !apiHashInput.trim()) {
+                        showToast('Enter a valid numeric API ID and API Hash');
+                        return;
+                      }
+                      void window.teleflix.initTdlib(parsedId, apiHashInput.trim());
+                    }}
+                  >
+                    Connect TDLib
+                  </button>
+                </>
+              )}
+              {auth.state === 'wait_phone' && (
+                <div className="field" style={{ marginTop: 10 }}>
+                  <label>Phone Number</label>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <input value={phoneInput} onChange={(e) => setPhoneInput(e.target.value)} placeholder="+1234567890" />
+                    <button className="btn-primary" onClick={() => void window.teleflix.sendPhone(phoneInput)}>Send</button>
+                  </div>
+                </div>
+              )}
+              {auth.state === 'wait_code' && (
+                <div className="field" style={{ marginTop: 10 }}>
+                  <label>Verification Code</label>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <input value={codeInput} onChange={(e) => setCodeInput(e.target.value)} placeholder="12345" />
+                    <button className="btn-primary" onClick={() => void window.teleflix.sendCode(codeInput)}>Verify</button>
+                  </div>
+                </div>
+              )}
+              {auth.state === 'wait_password' && (
+                <div className="field" style={{ marginTop: 10 }}>
+                  <label>2FA Password</label>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <input type="password" value={passwordInput} onChange={(e) => setPasswordInput(e.target.value)} />
+                    <button className="btn-primary" onClick={() => void window.teleflix.sendPassword(passwordInput)}>Submit</button>
+                  </div>
+                </div>
+              )}
+              {auth.state === 'ready' && (
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button className="btn-secondary" onClick={() => void window.teleflix.logout()}>Log Out</button>
+                  <button
+                    className="btn-secondary"
+                    onClick={async () => {
+                      const res = await window.teleflix.clearCache();
+                      showToast(`Cleared ${fmtBytes(res.freedBytes)} TDLib cache`);
+                    }}
+                  >
+                    Clear TDLib Cache
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="field">
+              <label>Preferred External Player</label>
+              <select
+                value={settings.preferredPlayer}
+                onChange={async (e) => {
+                  setSettings(await window.teleflix.updateSettings({ preferredPlayer: e.target.value as AppSettings['preferredPlayer'] }));
+                }}
+              >
+                <option value="auto">Auto (MPV → VLC → System)</option>
+                <option value="mpv">MPV Player (with auto resume sync)</option>
+                <option value="vlc">VLC Media Player</option>
+                <option value="custom">Custom Executable</option>
+                <option value="system">System Default</option>
+              </select>
+            </div>
+
+            <div className="field">
+              <label>Custom Player Executable</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input value={settings.customPlayerPath} readOnly placeholder="Not selected" />
+                <button
+                  className="btn-secondary"
+                  onClick={async () => {
+                    const exe = await window.teleflix.pickExecutable();
+                    if (exe) setSettings(await window.teleflix.updateSettings({ customPlayerPath: exe, preferredPlayer: 'custom' }));
+                  }}
+                >
+                  Browse
+                </button>
+              </div>
+            </div>
+
+            <div className="field">
+              <label>Download Folder</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input value={settings.downloadDir} readOnly />
+                <button
+                  className="btn-secondary"
+                  onClick={async () => {
+                    const folder = await window.teleflix.pickFolder();
+                    if (folder) setSettings(await window.teleflix.updateSettings({ downloadDir: folder }));
+                  }}
+                >
+                  Browse
+                </button>
+              </div>
+            </div>
+
+            <div className="field">
+              <label>Max Concurrent Downloads</label>
+              <input
+                type="number"
+                min={1}
+                max={6}
+                value={settings.maxConcurrentDownloads}
+                onChange={async (e) => {
+                  const n = Math.max(1, Math.min(6, parseInt(e.target.value, 10) || 2));
+                  setSettings(await window.teleflix.updateSettings({ maxConcurrentDownloads: n }));
+                }}
+              />
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={settings.alwaysResume}
+                  onChange={async (e) => setSettings(await window.teleflix.updateSettings({ alwaysResume: e.target.checked }))}
+                />
+                Always auto-resume without asking
+              </label>
+              <button
+                className="btn-blue"
+                onClick={async () => {
+                  setLogs(await window.teleflix.getLogs());
+                  setShowLogs(true);
+                }}
+              >
+                📋 Diagnostic Logs
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Diagnostic Logs Modal */}
+      {showLogs && (
+        <div className="modal-backdrop" onClick={() => setShowLogs(false)}>
+          <div className="modal-card" style={{ width: 'min(680px, 100%)' }} onClick={(e) => e.stopPropagation()}>
+            <div className="subbar">
+              <div style={{ fontWeight: 700, fontSize: 16 }}>📋 Diagnostic & Streaming Logs</div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button className="btn-secondary" onClick={async () => { await window.teleflix.clearLogs(); setLogs([]); }}>Clear</button>
+                <button className="btn-secondary" onClick={async () => setLogs(await window.teleflix.getLogs())}>Refresh</button>
+                <button className="btn-secondary" onClick={() => setShowLogs(false)}>Close</button>
+              </div>
+            </div>
+            <div className="mono-box">
+              {logs.length === 0 ? 'No logs recorded yet.' : logs.map((l) => `[${l.timestamp}] [${l.tag}] ${l.message}`).join('\n')}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toast && <div className="toast">{toast}</div>}
+    </div>
+  );
+}
