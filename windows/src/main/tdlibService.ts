@@ -1279,6 +1279,27 @@ export class TdlibService extends EventEmitter {
     return this.getDirSize(app.getPath('userData'));
   }
 
+  getOtherUserDataBytes(): number {
+    const userData = app.getPath('userData');
+    if (!fs.existsSync(userData)) return 0;
+    let total = 0;
+    try {
+      for (const entry of fs.readdirSync(userData, { withFileTypes: true })) {
+        if (entry.name === 'tdlib' || entry.name === 'Cache' || entry.name === 'Code Cache') continue;
+        const full = path.join(userData, entry.name);
+        try {
+          if (entry.isDirectory()) total += this.getDirSize(full);
+          else if (entry.isFile()) total += fs.statSync(full).size;
+        } catch {
+          // Skip locked/missing files
+        }
+      }
+    } catch {
+      // Skip unreadable directories
+    }
+    return total;
+  }
+
   async getStorageBreakdown(): Promise<{ tdlibFilesBytes: number; tdlibDbBytes: number }> {
     const tdRoot = path.join(app.getPath('userData'), 'tdlib');
     // Use TDLib's getStorageStatisticsFast to report TRUE downloaded bytes

@@ -27,6 +27,8 @@ export class StreamingProxy {
   private activeStreamCount = new Map<number, number>();
   private cancelTimers = new Map<number, NodeJS.Timeout>();
   private zipMethodCache = new Map<number, number>();
+  private zipEntryCache = new Map<string, ZipStoreEntry | null>();
+  private fileSizeCache = new Map<number, number>();
   private lastStreamedFileIds = new Set<number>();
   private isFileActiveDownload?: (fileId: number) => boolean;
   private reqSeq = 0;
@@ -46,6 +48,10 @@ export class StreamingProxy {
       this.lastStreamedFileIds.delete(prev);
       this.activeDownloadEnd.delete(prev);
       this.lastPrefetchOffset.delete(prev);
+      this.fileSizeCache.delete(prev);
+      for (const k of this.zipEntryCache.keys()) {
+        if (k.startsWith(`${prev}_`)) this.zipEntryCache.delete(k);
+      }
       const t = this.cancelTimers.get(prev);
       if (t) {
         clearTimeout(t);
@@ -175,6 +181,8 @@ export class StreamingProxy {
     this.lastStreamedFileIds.clear();
     this.activeDownloadEnd.clear();
     this.activeStreamCount.clear();
+    this.zipEntryCache.clear();
+    this.fileSizeCache.clear();
     if (this.server) {
       this.server.close();
       this.server = null;
@@ -308,7 +316,24 @@ export class StreamingProxy {
     }
   }
 
+  private async getCachedFileSize(fileId: number, sizeHint = 0): Promise<number> {
+    if (sizeHint > 0) {
+      this.fileSizeCache.set(fileId, sizeHint);
+      return sizeHint;
+    }
+    const cached = this.fileSizeCache.get(fileId);
+    if (cached && cached > 0) return cached;
+    const info = await this.tdlib.getFile(fileId);
+    const sz = info.size || info.expected_size || 0;
+    if (sz > 0) this.fileSizeCache.set(fileId, sz);
+    return sz;
+  }
+
   private async findFirstZipStoreVideo(fileId: number, totalSize: number): Promise<ZipStoreEntry | null> {
+    const cacheKey = `${fileId}_${totalSize}`;
+    if (this.zipEntryCache.has(cacheKey)) {
+      return this.zipEntryCache.get(cacheKey) || null;
+    }
     const header = await this.readTdChunk(fileId, 0, Math.min(4096, totalSize));
     if (!header || header.length < 30) return null;
 
@@ -353,7 +378,9 @@ export class StreamingProxy {
     }
 
     this.logger.log('Proxy:ZIP', `STORE streamable entry "${name}" offset=${dataOffset} size=${uncompressedSize}`);
-    return { dataOffset, uncompressedSize, name };
+    const entry: ZipStoreEntry = { dataOffset, uncompressedSize, name };
+    this.zipEntryCache.set(`${fileId}_${totalSize}`, entry);
+    return entry;
   }
 
   private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -417,8 +444,7 @@ export class StreamingProxy {
       if (route === 'file') {
         const fileId = parseInt(parts[2] || '0', 10);
         const sizeHint = parseInt(urlObj.searchParams.get('size') || '0', 10);
-        const info = await this.tdlib.getFile(fileId);
-        const totalSize = info.size || info.expected_size || sizeHint;
+        const totalSize = await this.getCachedFileSize(fileId, sizeHint);
         if (!fileId || totalSize <= 0) {
           res.writeHead(404);
           res.end('File unavailable');
@@ -432,8 +458,7 @@ export class StreamingProxy {
       if (route === 'zip') {
         const fileId = parseInt(parts[2] || '0', 10);
         const sizeHint = parseInt(urlObj.searchParams.get('size') || '0', 10);
-        const info = await this.tdlib.getFile(fileId);
-        const totalSize = info.size || info.expected_size || sizeHint;
+        const totalSize = await this.getCachedFileSize(fileId, sizeHint);
         if (!fileId || totalSize <= 0) {
           res.writeHead(404);
           res.end('Archive unavailable');

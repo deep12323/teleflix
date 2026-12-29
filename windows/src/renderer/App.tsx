@@ -43,7 +43,7 @@ const GENRES = [
   'Thriller'
 ];
 
-function CardThumb({
+const CardThumb = React.memo(function CardThumb({
   src,
   alt,
   className,
@@ -69,6 +69,7 @@ function CardThumb({
         src={src}
         alt={alt}
         loading="lazy"
+        decoding="async"
         onError={() => setFailed(true)}
       />
     );
@@ -101,7 +102,7 @@ function CardThumb({
       )}
     </div>
   );
-}
+});
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('home');
