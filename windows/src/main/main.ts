@@ -24,6 +24,7 @@ function createWindow(): void {
     minHeight: 620,
     backgroundColor: '#0B0B0F',
     title: 'TELEFLIX',
+    icon: path.join(__dirname, '..', 'build', 'icon.png'),
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),

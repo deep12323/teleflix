@@ -6,6 +6,7 @@ directories:
 files:
   - dist-main/**/*
   - dist-renderer/**/*
+  - build/icon.png
   - package.json
 asarUnpack:
   - node_modules/prebuilt-tdlib/**/*
@@ -15,6 +16,7 @@ asarUnpack:
   - "**/*.dll"
   - "**/*.node"
 win:
+  icon: build/icon.png
   target:
     - target: nsis
       arch:

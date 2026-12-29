@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AppSettings, AuthStatus, DownloadItem, EpisodeItem, LogEntry, MediaItem, SeriesMeta, StreamMatch } from './types';
+import teleflixLogo from './assets/teleflix_logo.png';
 
 type Tab = 'home' | 'movies' | 'series' | 'channels' | 'mylist' | 'history';
 
@@ -507,8 +508,13 @@ export default function App() {
   return (
     <div className="app-shell">
       <header className="header">
-        <div className="brand" onClick={() => void loadDiscoveryMode('home')}>
-          TELEFLIX
+        <div
+          className="brand"
+          onClick={() => void loadDiscoveryMode('home')}
+          style={{ display: 'flex', alignItems: 'center', gap: 8 }}
+        >
+          <img src={teleflixLogo} alt="Teleflix" style={{ width: 28, height: 28, borderRadius: 7, objectFit: 'cover' }} />
+          <span>TELEFLIX</span>
         </div>
 
         <div className="nav-pills">
