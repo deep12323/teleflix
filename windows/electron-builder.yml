@@ -9,7 +9,11 @@ files:
   - package.json
 asarUnpack:
   - node_modules/prebuilt-tdlib/**/*
+  - node_modules/@prebuilt-tdlib/**/*
   - node_modules/tdl/**/*
+  - node_modules/tdl-shared/**/*
+  - "**/*.dll"
+  - "**/*.node"
 win:
   target:
     - target: nsis

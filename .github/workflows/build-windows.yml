@@ -27,6 +27,10 @@ jobs:
       - name: Install dependencies
         run: npm install
 
+      - name: Verify TDLib native DLLs
+        shell: bash
+        run: ls -lh node_modules/@prebuilt-tdlib/win32-x64/ || true
+
       - name: Build main and renderer
         run: npm run build
 

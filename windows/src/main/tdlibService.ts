@@ -72,7 +72,21 @@ export class TdlibService extends EventEmitter {
       // eslint-disable-next-line @typescript-eslint/no-var-requires
       const { getTdjson } = require('prebuilt-tdlib');
 
-      tdl.configure({ tdjson: getTdjson() });
+      let tdjsonPath: string = getTdjson();
+      const asarSegment = `app.asar${path.sep}`;
+      if (tdjsonPath.includes(asarSegment) && !tdjsonPath.includes(`app.asar.unpacked${path.sep}`)) {
+        tdjsonPath = tdjsonPath.replace(asarSegment, `app.asar.unpacked${path.sep}`);
+      }
+      const tdlibDir = path.dirname(tdjsonPath);
+      if (process.platform === 'win32' && tdlibDir) {
+        const currentPath = process.env.PATH || '';
+        if (!currentPath.includes(tdlibDir)) {
+          process.env.PATH = `${tdlibDir};${currentPath}`;
+        }
+      }
+      this.logger.log('TDLib', `Resolved tdjson: ${tdjsonPath} (exists=${fs.existsSync(tdjsonPath)})`);
+
+      tdl.configure({ tdjson: tdjsonPath });
 
       const tdRoot = path.join(app.getPath('userData'), 'tdlib');
       fs.mkdirSync(tdRoot, { recursive: true });
