@@ -65,6 +65,9 @@ export default function App() {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<MediaItem[] | null>(null);
+  const [searchTelegramVideos, setSearchTelegramVideos] = useState<MediaItem[]>([]);
+  const [searchTelegramChannels, setSearchTelegramChannels] = useState<MediaItem[]>([]);
+  const [searchFilter, setSearchFilter] = useState<'all' | 'cinemeta' | 'videos' | 'channels'>('all');
 
   // Multi-select batch download state
   const [selectionMode, setSelectionMode] = useState(false);
@@ -354,14 +357,30 @@ export default function App() {
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!searchQuery.trim()) {
+    const q = searchQuery.trim();
+    if (!q) {
       setSearchResults(null);
+      setSearchTelegramVideos([]);
+      setSearchTelegramChannels([]);
       return;
     }
     setLoading(true);
+    setSearchFilter('all');
     try {
-      const results = await window.teleflix.searchCinemeta(searchQuery);
-      setSearchResults(results);
+      const [cinemetaRes, tgMatches] = await Promise.all([
+        window.teleflix.searchCinemeta(q),
+        auth.state === 'ready'
+          ? window.teleflix.searchStreams(q)
+          : Promise.resolve([])
+      ]);
+      const qLower = q.toLowerCase();
+      const chMatches =
+        auth.state === 'ready'
+          ? channels.filter((c) => c.title.toLowerCase().includes(qLower) || c.id.includes(qLower))
+          : [];
+      setSearchResults(cinemetaRes);
+      setSearchTelegramVideos(tgMatches.map((m) => m.item));
+      setSearchTelegramChannels(chMatches);
       setSeeAllCatalog(null);
       setTab('home');
     } finally {
@@ -666,7 +685,7 @@ export default function App() {
         <form className="search-wrap" onSubmit={(e) => void handleSearch(e)}>
           <input
             className="search-input"
-            placeholder="Search movies & series..."
+            placeholder="Search movies, series, Telegram videos..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
@@ -680,14 +699,80 @@ export default function App() {
       </header>
 
       <main className="content" onScroll={handleContentScroll}>
-        {/* Search results */}
+        {/* Unified Search results (matches Android SearchActivity: Cinemeta + Telegram Videos + Channels) */}
         {searchResults !== null && (
           <>
             <div className="subbar">
-              <div className="subbar-title">Search: "{searchQuery}" ({searchResults.length})</div>
-              <button className="btn-secondary" onClick={() => setSearchResults(null)}>Clear Search</button>
+              <div className="subbar-title">
+                Search: "{searchQuery}" ({searchResults.length + searchTelegramVideos.length + searchTelegramChannels.length})
+              </div>
+              <button
+                className="btn-secondary"
+                onClick={() => {
+                  setSearchResults(null);
+                  setSearchTelegramVideos([]);
+                  setSearchTelegramChannels([]);
+                }}
+              >
+                Clear Search
+              </button>
             </div>
-            <div className="poster-grid">{searchResults.map((i) => renderCard(i, false))}</div>
+
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 16 }}>
+              <button className={`pill-btn ${searchFilter === 'all' ? 'active' : ''}`} onClick={() => setSearchFilter('all')}>
+                All ({searchResults.length + searchTelegramVideos.length + searchTelegramChannels.length})
+              </button>
+              <button className={`pill-btn ${searchFilter === 'cinemeta' ? 'active' : ''}`} onClick={() => setSearchFilter('cinemeta')}>
+                Movies & Series ({searchResults.length})
+              </button>
+              <button className={`pill-btn ${searchFilter === 'videos' ? 'active' : ''}`} onClick={() => setSearchFilter('videos')}>
+                Telegram Videos ({searchTelegramVideos.length})
+              </button>
+              <button className={`pill-btn ${searchFilter === 'channels' ? 'active' : ''}`} onClick={() => setSearchFilter('channels')}>
+                Channels ({searchTelegramChannels.length})
+              </button>
+            </div>
+
+            {(searchFilter === 'all' || searchFilter === 'channels') && searchTelegramChannels.length > 0 && (
+              <section className="row-section">
+                <div className="row-title" style={{ marginBottom: 10 }}>Telegram Channels ({searchTelegramChannels.length})</div>
+                <div className="channel-list">
+                  {searchTelegramChannels.map((ch) => (
+                    <div key={ch.id} className="channel-card" onClick={() => { setSearchResults(null); setTab('channels'); void openChannel(ch); }}>
+                      {ch.posterUrl ? (
+                        <img src={ch.posterUrl} alt={ch.title} style={{ width: 40, height: 40, borderRadius: 10, objectFit: 'cover', flexShrink: 0 }} />
+                      ) : (
+                        <div style={{ width: 40, height: 40, borderRadius: 10, background: 'rgba(59,130,246,0.2)', color: '#93c5fd', display: 'grid', placeItems: 'center', fontWeight: 800, flexShrink: 0 }}>
+                          {(ch.title || '?').charAt(0).toUpperCase()}
+                        </div>
+                      )}
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ch.title}</div>
+                        <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{ch.rating}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {(searchFilter === 'all' || searchFilter === 'videos') && searchTelegramVideos.length > 0 && (
+              <section className="row-section">
+                <div className="row-title" style={{ marginBottom: 10 }}>Telegram Videos ({searchTelegramVideos.length})</div>
+                <div className="video-grid">{searchTelegramVideos.map((i) => renderCard(i, true))}</div>
+              </section>
+            )}
+
+            {(searchFilter === 'all' || searchFilter === 'cinemeta') && searchResults.length > 0 && (
+              <section className="row-section">
+                <div className="row-title" style={{ marginBottom: 10 }}>Movies & TV Series ({searchResults.length})</div>
+                <div className="poster-grid">{searchResults.map((i) => renderCard(i, false))}</div>
+              </section>
+            )}
+
+            {searchResults.length === 0 && searchTelegramVideos.length === 0 && searchTelegramChannels.length === 0 && (
+              <div className="empty-state">No results found for "{searchQuery}".</div>
+            )}
           </>
         )}
 
