@@ -489,11 +489,15 @@ export default function App() {
       return;
     }
     if (item.type === 'telegram_media' || item.type === 'history_group') {
-      const fn = (item.originalFileName || item.title || '').toLowerCase();
+      const zipNameRe = /\.zip(\.\d{3,4})?$|\.z\d{2,3}$|\.rar$|\.r\d{2,3}$|\.7z(\.\d{3,4})?$/i;
+      const isZipMime = (m?: string) =>
+        m === 'application/zip' || m === 'application/x-zip-compressed' || m === 'application/x-7z-compressed' || m === 'application/x-rar-compressed';
       const isZip =
-        item.mimeType === 'application/zip' ||
-        item.mimeType === 'application/x-zip-compressed' ||
-        /\.zip(\.\d{3})?$|\.z\d{2,3}$|\.rar$|\.7z(\.\d{3})?$/i.test(fn);
+        item.id.startsWith('zip_') ||
+        isZipMime(item.mimeType) ||
+        zipNameRe.test((item.title || '').trim()) ||
+        zipNameRe.test((item.originalFileName || '').trim()) ||
+        Boolean(item.parts && item.parts.some((p) => isZipMime(p.mimeType) || zipNameRe.test((p.fileName || '').trim())));
       if (!isZip && item.parts && item.parts.length > 1) {
         setPartsPickerItem(item);
         return;
