@@ -86,6 +86,7 @@ export default function App() {
   const [activeSeason, setActiveSeason] = useState<number>(1);
   const [streamMatches, setStreamMatches] = useState<StreamMatch[] | null>(null);
   const [matchingLabel, setMatchingLabel] = useState('');
+  const [matchingEpisodeKey, setMatchingEpisodeKey] = useState<string | null>(null);
   const [matchingLoading, setMatchingLoading] = useState(false);
 
   const [showDownloads, setShowDownloads] = useState(false);
@@ -403,6 +404,7 @@ export default function App() {
     const type = item.type === 'series' ? 'series' : 'movie';
     setStreamMatches(null);
     setMatchingLabel('');
+    setMatchingEpisodeKey(null);
     try {
       const meta = await window.teleflix.getSeriesMeta(item.id, type);
       setDetailsMeta(meta);
@@ -422,6 +424,7 @@ export default function App() {
       return;
     }
     setMatchingLoading(true);
+    setMatchingEpisodeKey(season && episode ? `${season}_${episode}` : null);
     setMatchingLabel(season && episode ? `${title} S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}` : title);
     try {
       const matches = await window.teleflix.searchStreams(title, year, season, episode);
@@ -1207,7 +1210,7 @@ export default function App() {
               </div>
             </div>
 
-            {(streamMatches !== null || matchingLoading) && (
+            {detailsMeta.type !== 'series' && (streamMatches !== null || matchingLoading) && (
               <div style={{ marginBottom: 14 }}>
                 <div style={{ fontWeight: 700, marginBottom: 8 }}>
                   Telegram Streams for "{matchingLabel}" ({streamMatches ? streamMatches.length : '...'})
@@ -1267,19 +1270,90 @@ export default function App() {
                     </button>
                   ))}
                 </div>
-                {(detailsMeta.seasons[activeSeason] || []).map((ep: EpisodeItem) => (
-                  <div key={ep.id} className="ep-row">
-                    <div style={{ flex: 1 }}>
-                      <div style={{ fontSize: 13, fontWeight: 600 }}>
-                        E{String(ep.episode).padStart(2, '0')} • {ep.title}
+                {(detailsMeta.seasons[activeSeason] || []).map((ep: EpisodeItem) => {
+                  const epKey = `${ep.season}_${ep.episode}`;
+                  const isEpActive = matchingEpisodeKey === epKey;
+                  return (
+                    <div key={ep.id} style={{ marginBottom: 8 }}>
+                      <div className="ep-row" style={{ marginBottom: isEpActive && (matchingLoading || streamMatches !== null) ? 4 : 0 }}>
+                        <div style={{ flex: 1 }}>
+                          <div style={{ fontSize: 13, fontWeight: 600 }}>
+                            E{String(ep.episode).padStart(2, '0')} • {ep.title}
+                          </div>
+                          {ep.overview && <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{ep.overview}</div>}
+                        </div>
+                        <button
+                          className="btn-blue"
+                          disabled={matchingLoading && isEpActive}
+                          onClick={() => void findStreamsFor(detailsMeta.title, detailsMeta.year, ep.season, ep.episode)}
+                        >
+                          {matchingLoading && isEpActive ? '⏳ Searching...' : 'Find Streams'}
+                        </button>
                       </div>
-                      {ep.overview && <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{ep.overview}</div>}
+
+                      {isEpActive && (streamMatches !== null || matchingLoading) && (
+                        <div
+                          style={{
+                            marginLeft: 12,
+                            marginTop: 4,
+                            marginBottom: 8,
+                            padding: '8px 10px',
+                            borderLeft: '3px solid var(--accent-blue)',
+                            background: 'rgba(15, 23, 42, 0.55)',
+                            borderRadius: '0 10px 10px 0'
+                          }}
+                        >
+                          <div style={{ fontWeight: 700, fontSize: 12, marginBottom: 6, color: '#93c5fd' }}>
+                            Telegram Streams for "{matchingLabel}" ({streamMatches ? streamMatches.length : '...'})
+                          </div>
+                          {matchingLoading ? (
+                            <div style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>Searching Telegram streams...</div>
+                          ) : !streamMatches || streamMatches.length === 0 ? (
+                            <div style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>No matching streams found in monitored channels.</div>
+                          ) : (
+                            streamMatches.map((m) => (
+                              <div key={m.item.id} className="ep-row" style={{ background: 'rgba(30, 41, 59, 0.65)', marginBottom: 6 }}>
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                  <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                                    {cleanTitle(m.item.title)}{' '}
+                                    {(() => {
+                                      const fn = (m.item.originalFileName || m.item.title || '').toLowerCase();
+                                      const isZip = /\.zip(\.\d{3})?$|\.z\d{2,3}$|\.rar$|\.7z(\.\d{3})?$/i.test(fn) || Boolean(m.item.rating?.toLowerCase().includes('archive'));
+                                      const pc = m.item.parts?.length || 0;
+                                      const isSplit = pc > 1 || Boolean(m.item.rating?.toLowerCase().includes('split'));
+                                      if (!isZip && !isSplit) return null;
+                                      const tag = isZip && isSplit ? `🗄️ Split ZIP (${pc})` : isZip ? '🗄️ ZIP' : `📦 Split (${pc})`;
+                                      return (
+                                        <span
+                                          style={{
+                                            marginLeft: 6,
+                                            padding: '1px 6px',
+                                            borderRadius: 5,
+                                            background: isZip ? 'rgba(245,158,11,0.22)' : 'rgba(59,130,246,0.22)',
+                                            color: isZip ? '#fcd34d' : '#93c5fd',
+                                            fontSize: 10.5,
+                                            fontWeight: 700
+                                          }}
+                                        >
+                                          {tag}
+                                        </span>
+                                      );
+                                    })()}
+                                  </div>
+                                  <div style={{ fontSize: 11.5, color: 'var(--success)' }}>
+                                    {m.quality} • {fmtBytes(m.item.fileSize)} • {m.channelTitle} • Match {m.score}
+                                  </div>
+                                </div>
+                                <button className="btn-primary" style={{ padding: '6px 10px' }} onClick={() => void handleCardClick(m.item)}>▶ Play</button>
+                                <button className="btn-blue" style={{ padding: '6px 10px' }} onClick={() => requestDownload(m.item)}>↓</button>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      )}
                     </div>
-                    <button className="btn-blue" onClick={() => void findStreamsFor(detailsMeta.title, detailsMeta.year, ep.season, ep.episode)}>
-                      Find Streams
-                    </button>
-                  </div>
-                ))}
+                  );
+                })}
               </>
             )}
           </div>
