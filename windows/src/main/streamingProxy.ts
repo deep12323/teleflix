@@ -5,7 +5,9 @@ import { TdlibService } from './tdlibService';
 import { TelegramVideoPart } from './types';
 import { TeleflixLogger } from './logger';
 
-const CHUNK_SIZE = 1024 * 1024; // 1 MB streaming chunks
+const CHUNK_SIZE = 512 * 1024; // 512 KB per socket chunk (matches Android TelegramStreamingProxy)
+const DOWNLOAD_PRIORITY = 32; // Max TDLib priority (single lane avoids priority 16 vs 32 preemption)
+const IDLE_CANCEL_GRACE_MS = 5000; // 5s grace period after last active stream closes (matches Android)
 
 interface ZipStoreEntry {
   dataOffset: number;
@@ -21,6 +23,9 @@ export class StreamingProxy {
   private thumbInFlight = new Map<number, Promise<string | null>>();
   private fileLocks = new Map<number, Promise<unknown>>();
   private lastPrefetchOffset = new Map<number, number>();
+  private activeDownloadEnd = new Map<number, number>();
+  private activeStreamCount = new Map<number, number>();
+  private cancelTimers = new Map<number, NodeJS.Timeout>();
   private zipMethodCache = new Map<number, number>();
   private lastStreamedFileIds = new Set<number>();
   private isFileActiveDownload?: (fileId: number) => boolean;
@@ -39,12 +44,56 @@ export class StreamingProxy {
     for (const prev of [...this.lastStreamedFileIds]) {
       if (incoming.has(prev)) continue;
       this.lastStreamedFileIds.delete(prev);
+      this.activeDownloadEnd.delete(prev);
+      this.lastPrefetchOffset.delete(prev);
+      const t = this.cancelTimers.get(prev);
+      if (t) {
+        clearTimeout(t);
+        this.cancelTimers.delete(prev);
+      }
       if (this.isFileActiveDownload?.(prev)) continue;
-      this.logger.log('TelegramProxy', `Switching stream — deleting previous cached fileId=${prev}`);
+      this.logger.log('TelegramProxy', `New file requested — cancelling & deleting previous fileId=${prev}`);
       void this.tdlib.deleteFile(prev);
     }
     for (const id of incoming) {
       this.lastStreamedFileIds.add(id);
+      const t = this.cancelTimers.get(id);
+      if (t) {
+        clearTimeout(t);
+        this.cancelTimers.delete(id);
+      }
+    }
+  }
+
+  private beginActiveStream(fileIds: number[]): void {
+    for (const fid of fileIds) {
+      if (!fid) continue;
+      const t = this.cancelTimers.get(fid);
+      if (t) {
+        clearTimeout(t);
+        this.cancelTimers.delete(fid);
+      }
+      this.activeStreamCount.set(fid, (this.activeStreamCount.get(fid) || 0) + 1);
+    }
+  }
+
+  private endActiveStream(fileIds: number[]): void {
+    for (const fid of fileIds) {
+      if (!fid) continue;
+      const next = Math.max(0, (this.activeStreamCount.get(fid) || 1) - 1);
+      this.activeStreamCount.set(fid, next);
+      if (next === 0 && !this.isFileActiveDownload?.(fid)) {
+        const existing = this.cancelTimers.get(fid);
+        if (existing) clearTimeout(existing);
+        const timer = setTimeout(() => {
+          this.cancelTimers.delete(fid);
+          if ((this.activeStreamCount.get(fid) || 0) === 0 && !this.isFileActiveDownload?.(fid)) {
+            this.logger.log('TelegramProxy', `No active streams for fileId=${fid} after 5s grace period — cancelling TDLib download`);
+            void this.tdlib.cancelDownloadFile(fid);
+          }
+        }, IDLE_CANCEL_GRACE_MS);
+        this.cancelTimers.set(fid, timer);
+      }
     }
   }
 
@@ -116,6 +165,16 @@ export class StreamingProxy {
   }
 
   stop(): void {
+    for (const t of this.cancelTimers.values()) clearTimeout(t);
+    this.cancelTimers.clear();
+    for (const fid of [...this.lastStreamedFileIds]) {
+      if (!this.isFileActiveDownload?.(fid)) {
+        void this.tdlib.deleteFile(fid);
+      }
+    }
+    this.lastStreamedFileIds.clear();
+    this.activeDownloadEnd.clear();
+    this.activeStreamCount.clear();
     if (this.server) {
       this.server.close();
       this.server = null;
@@ -174,14 +233,18 @@ export class StreamingProxy {
   }
 
   private triggerLookaheadPrefetch(fileId: number, offset: number): void {
+    const safeLimit = this.prefetchMb >= 102400 ? 0 : Math.max(CHUNK_SIZE, this.prefetchMb * 1024 * 1024);
+    const currentEnd = this.activeDownloadEnd.get(fileId) ?? -1;
     const last = this.lastPrefetchOffset.get(fileId) ?? -1;
-    // Only refresh prefetch window if player jumped or moved far enough
-    if (last >= 0 && offset >= last && offset - last < Math.max(4 * 1024 * 1024, (this.prefetchMb * 1024 * 1024) / 3)) {
+    // Match Android TelegramStreamingProxy: only extend look-ahead window when near end of current window or on seek jump
+    const isSeekJump = last >= 0 && (offset < last || offset - last > Math.max(CHUNK_SIZE * 4, safeLimit > 0 ? safeLimit / 2 : 0));
+    const nearWindowEnd = currentEnd < 0 || (safeLimit > 0 && offset >= currentEnd - Math.max(CHUNK_SIZE, safeLimit / 4));
+    if (!isSeekJump && !nearWindowEnd) {
       return;
     }
     this.lastPrefetchOffset.set(fileId, offset);
-    const limit = this.prefetchMb >= 102400 ? 0 : Math.max(CHUNK_SIZE, this.prefetchMb * 1024 * 1024);
-    void this.tdlib.downloadFileChunk(fileId, offset, limit, 16, false).catch(() => undefined);
+    this.activeDownloadEnd.set(fileId, safeLimit > 0 ? offset + safeLimit : Number.MAX_SAFE_INTEGER);
+    void this.tdlib.downloadFileChunk(fileId, offset, safeLimit, DOWNLOAD_PRIORITY, false).catch(() => undefined);
   }
 
   private async readTdChunk(fileId: number, offset: number, length: number): Promise<Buffer | null> {
@@ -189,14 +252,14 @@ export class StreamingProxy {
     return this.withFileLock(fileId, async () => {
       let updated;
       try {
-        updated = await this.tdlib.downloadFileChunk(fileId, offset, length, 32, true);
+        updated = await this.tdlib.downloadFileChunk(fileId, offset, length, DOWNLOAD_PRIORITY, true);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes('Canceled by another downloadFile') || msg.includes('File download has failed')) {
           // Benign preemption or cancel on player exit; retry once quietly
           await new Promise((r) => setTimeout(r, 120));
           try {
-            updated = await this.tdlib.downloadFileChunk(fileId, offset, length, 32, true);
+            updated = await this.tdlib.downloadFileChunk(fileId, offset, length, DOWNLOAD_PRIORITY, true);
           } catch {
             return null;
           }
@@ -420,6 +483,7 @@ export class StreamingProxy {
         });
 
         let cursor = start;
+        this.beginActiveStream(fileIds);
         try {
           while (cursor <= end && !clientClosed) {
             const absPos = baseOffset + cursor;
@@ -445,6 +509,7 @@ export class StreamingProxy {
           }
           if (clientClosed && cursor <= end) exitReason = 'client_closed';
         } finally {
+          this.endActiveStream(fileIds);
           const durationMs = Math.max(1, Date.now() - startMs);
           const avgKbps = Math.round((bytesServed * 8) / durationMs);
           const mb = (bytesServed / 1048576).toFixed(2);
@@ -500,6 +565,7 @@ export class StreamingProxy {
     });
 
     let cursor = start;
+    this.beginActiveStream([fileId]);
     try {
       while (cursor <= end && !clientClosed) {
         const toRead = Math.min(CHUNK_SIZE, end - cursor + 1);
@@ -517,6 +583,7 @@ export class StreamingProxy {
       }
       if (clientClosed && cursor <= end) exitReason = 'client_closed';
     } finally {
+      this.endActiveStream([fileId]);
       const durationMs = Math.max(1, Date.now() - startMs);
       const avgKbps = Math.round((bytesServed * 8) / durationMs);
       const mb = (bytesServed / 1048576).toFixed(2);
