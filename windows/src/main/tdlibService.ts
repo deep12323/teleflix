@@ -357,12 +357,16 @@ export class TdlibService extends EventEmitter {
       } else if (content._ === 'messageDocument' && content.document) {
         const d = content.document;
         const fileName = d.file_name || `file_${msg.id}`;
-        const mime = d.mime_type || '';
+        const mime = (d.mime_type || '').toLowerCase();
         const isVideoDoc =
           mime.startsWith('video/') ||
-          /\.(mkv|mp4|avi|webm|mov|m4v|ts)$/i.test(fileName) ||
+          mime.includes('matroska') ||
+          /\.(mkv|mp4|avi|mov|flv|wmv|webm|m4v|3gp|ts|m2ts|vob)$/i.test(fileName) ||
           isZipArchiveFilename(fileName, mime);
-        if (!isVideoDoc) continue;
+        const isAudioDoc =
+          mime.startsWith('audio/') ||
+          /\.(mp3|flac|aac|ogg|opus|wav|wma|m4a|alac|aiff|ape|wv)$/i.test(fileName);
+        if (!isVideoDoc && !isAudioDoc) continue;
         const file = d.document;
         const fileSize = file?.size || file?.expected_size || 0;
         videos.push({
@@ -372,8 +376,38 @@ export class TdlibService extends EventEmitter {
           fileSize,
           duration: 0,
           fileId: file?.id || 0,
-          mimeType: mime || 'application/octet-stream',
+          mimeType: mime || (isAudioDoc ? 'audio/mpeg' : 'application/octet-stream'),
           thumbnailFileId: d.thumbnail?.file?.id,
+          caption: content.caption?.text || ''
+        });
+      } else if (content._ === 'messageAudio' && content.audio) {
+        const a = content.audio;
+        const title = (a.title || '').trim();
+        const performer = (a.performer || '').trim();
+        const rawName =
+          title && performer
+            ? `${performer} - ${title}`
+            : title
+            ? title
+            : (a.file_name || '').trim() || `Audio_${msg.id}`;
+        const mime = (a.mime_type || 'audio/mpeg').toLowerCase();
+        let displayName = rawName;
+        if (!displayName.includes('.')) {
+          const subtype = mime.includes('/') ? mime.split('/')[1] : 'mp3';
+          const ext = subtype === 'mpeg' ? 'mp3' : subtype === 'x-flac' ? 'flac' : subtype || 'mp3';
+          displayName = `${displayName}.${ext}`;
+        }
+        const file = a.audio;
+        const fileSize = file?.size || file?.expected_size || 0;
+        videos.push({
+          messageId: msg.id,
+          chatId,
+          fileName: displayName,
+          fileSize,
+          duration: a.duration || 0,
+          fileId: file?.id || 0,
+          mimeType: mime,
+          thumbnailFileId: a.album_cover_thumbnail?.file?.id,
           caption: content.caption?.text || ''
         });
       }
