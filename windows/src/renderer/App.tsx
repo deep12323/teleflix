@@ -934,8 +934,12 @@ export default function App() {
                 <div style={{ fontSize: 13, color: '#cbd5e1', lineHeight: 1.4, marginBottom: 12 }}>{detailsMeta.overview}</div>
                 <div style={{ display: 'flex', gap: 8 }}>
                   {detailsMeta.type === 'movie' && (
-                    <button className="btn-primary" onClick={() => void findStreamsFor(detailsMeta.title, detailsMeta.year)}>
-                      🔍 Find Telegram Streams
+                    <button
+                      className="btn-primary"
+                      disabled={matchingLoading}
+                      onClick={() => void findStreamsFor(detailsMeta.title, detailsMeta.year)}
+                    >
+                      {matchingLoading ? '⏳ Searching...' : '🔍 Find Telegram Streams'}
                     </button>
                   )}
                   <button className="btn-secondary" onClick={() => setDetailsMeta(null)}>Close</button>

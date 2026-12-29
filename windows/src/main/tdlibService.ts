@@ -4,7 +4,7 @@ import { EventEmitter } from 'events';
 import { app } from 'electron';
 import { AuthStatus, MediaItem, StreamMatch, TelegramVideoPart } from './types';
 import { formatFileSize, groupTelegramVideos, isZipArchiveFilename } from './mediaParser';
-import { rankStreamMatches } from './telegramSearchMatcher';
+import { buildMovieQueries, buildSeriesQueries, rankStreamMatches } from './telegramSearchMatcher';
 import { TeleflixLogger } from './logger';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -29,6 +29,8 @@ export class TdlibService extends EventEmitter {
   private status: AuthStatus = { state: 'unconfigured' };
   private apiId = 0;
   private apiHash = '';
+  private cachedChannels: MediaItem[] = [];
+  private cachedChannelsAt = 0;
 
   constructor(private logger: TeleflixLogger) {
     super();
@@ -288,6 +290,8 @@ export class TdlibService extends EventEmitter {
       }
     }
     this.logger.log('TDLib', `Loaded ${items.length} total chats (${mainIds.length} main, ${archiveIds.length} archive)`);
+    this.cachedChannels = items;
+    this.cachedChannelsAt = Date.now();
     return items;
   }
 
@@ -619,17 +623,20 @@ export class TdlibService extends EventEmitter {
     zipUrlBuilder?: (fileId: number, fileName: string, fileSize: number) => string
   ): Promise<StreamMatch[]> {
     if (!this.client || this.status.state !== 'ready') return [];
-    const allChannels = await this.listChannels();
+    const allChannels =
+      this.cachedChannels.length > 0 && Date.now() - this.cachedChannelsAt < 60_000
+        ? this.cachedChannels
+        : await this.listChannels();
     const targetChannels =
       monitoredChannelIds.length > 0
         ? allChannels.filter((c) => monitoredChannelIds.includes(c.id))
         : allChannels.slice(0, 25);
 
-    const cleanFull = title.replace(/[^a-zA-Z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
-    const words = cleanFull.split(' ').filter((w) => w.length >= 2);
-    const shortQuery = words.slice(0, 2).join(' ');
-    const firstWord = words[0] && words[0].length >= 4 ? words[0] : '';
-    const queries = Array.from(new Set([cleanFull, shortQuery, firstWord].filter(Boolean)));
+    const yearNum = year?.match(/\b(19|20)\d{2}\b/)?.[0];
+    const queries =
+      season != null && episode != null
+        ? buildSeriesQueries(title, season, episode)
+        : buildMovieQueries(title, yearNum ? parseInt(yearNum, 10) : undefined);
     const candidates: Array<{ item: MediaItem; channelTitle: string }> = [];
 
     this.logger.log('Matcher', `Searching ${JSON.stringify(queries)} across ${targetChannels.length} channel(s)`);
