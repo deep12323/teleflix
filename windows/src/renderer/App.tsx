@@ -1025,7 +1025,7 @@ export default function App() {
         {/* Forum topics inside active channel */}
         {tab === 'channels' && auth.state === 'ready' && activeChannel && topics.length > 0 && !activeTopic && (
           <>
-            <div className="subbar">
+            <div className="subbar sticky-subbar">
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <button
                   className="btn-secondary"
@@ -1057,7 +1057,7 @@ export default function App() {
         {/* Channel / Topic Video Grid */}
         {tab === 'channels' && auth.state === 'ready' && activeChannel && (topics.length === 0 || activeTopic) && (
           <>
-            <div className="subbar">
+            <div className="subbar sticky-subbar">
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <button
                   className="btn-secondary"

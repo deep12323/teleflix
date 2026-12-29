@@ -124,6 +124,17 @@ body {
   padding: 18px 22px 96px;
 }
 
+.sticky-subbar {
+  position: sticky;
+  top: -18px;
+  z-index: 25;
+  margin: -18px -22px 14px;
+  padding: 14px 22px 12px;
+  background: rgba(11, 15, 25, 0.94);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--stroke);
+}
+
 .hero {
   position: relative;
   height: 290px;
