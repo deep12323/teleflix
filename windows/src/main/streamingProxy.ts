@@ -22,9 +22,31 @@ export class StreamingProxy {
   private fileLocks = new Map<number, Promise<unknown>>();
   private lastPrefetchOffset = new Map<number, number>();
   private zipMethodCache = new Map<number, number>();
+  private lastStreamedFileIds = new Set<number>();
+  private isFileActiveDownload?: (fileId: number) => boolean;
   private reqSeq = 0;
 
   constructor(private tdlib: TdlibService, private logger: TeleflixLogger) {}
+
+  setActiveDownloadChecker(fn: (fileId: number) => boolean): void {
+    this.isFileActiveDownload = fn;
+  }
+
+  private trackStreamedFiles(fileIds: number[]): void {
+    const incoming = new Set(fileIds.filter((id) => id > 0));
+    if (incoming.size === 0) return;
+    // Match Android TelegramStreamingProxy: when switching to a new file, cancel & delete previous streamed files
+    for (const prev of [...this.lastStreamedFileIds]) {
+      if (incoming.has(prev)) continue;
+      this.lastStreamedFileIds.delete(prev);
+      if (this.isFileActiveDownload?.(prev)) continue;
+      this.logger.log('TelegramProxy', `Switching stream — deleting previous cached fileId=${prev}`);
+      void this.tdlib.deleteFile(prev);
+    }
+    for (const id of incoming) {
+      this.lastStreamedFileIds.add(id);
+    }
+  }
 
   setChunkSizeMb(mb: number): void {
     const val = Number(mb);
@@ -310,6 +332,7 @@ export class StreamingProxy {
           res.end('File unavailable');
           return;
         }
+        this.trackStreamedFiles([fileId]);
         await this.streamByteRange(req, res, fileId, 0, totalSize);
         return;
       }
@@ -324,6 +347,7 @@ export class StreamingProxy {
           res.end('Archive unavailable');
           return;
         }
+        this.trackStreamedFiles([fileId]);
         const entry = await this.findFirstZipStoreVideo(fileId, totalSize);
         if (entry) {
           await this.streamByteRange(req, res, fileId, entry.dataOffset, entry.uncompressedSize);
@@ -341,6 +365,7 @@ export class StreamingProxy {
           res.end('No merged parts');
           return;
         }
+        this.trackStreamedFiles(fileIds);
 
         const segments: Array<{ fileId: number; start: number; size: number }> = [];
         let running = 0;

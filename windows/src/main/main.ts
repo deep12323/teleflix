@@ -168,19 +168,15 @@ function registerIpc(): void {
           : item.fileId
           ? [item.fileId]
           : [];
-        if (targetIds.length > 0) {
-          logger.log('Cache', `Player exited for "${item.title}" — cleaning ${targetIds.length} streamed file(s)`);
-          for (const fid of targetIds) {
-            if (downloads.hasActiveDownloadForFile(fid)) {
-              logger.log('Cache', `Skipped fileId=${fid} (active download in progress)`);
-              continue;
-            }
-            void tdlib.deleteFile(fid);
+        logger.log('Cache', `Player exited for "${item.title}" — clearing video/audio/temp cache`);
+        for (const fid of targetIds) {
+          if (downloads.hasActiveDownloadForFile(fid)) {
+            logger.log('Cache', `Skipped fileId=${fid} (active download in progress)`);
+            continue;
           }
-        } else {
-          logger.log('Cache', `Player exited for "${item.title}" — cleaning video cache (preserving posters)`);
-          void tdlib.clearCache(false);
+          void tdlib.deleteFile(fid);
         }
+        void tdlib.clearCache(false);
       }
     );
     return { ...result, streamUrl };
@@ -258,6 +254,7 @@ app.whenReady().then(async () => {
   tdlib = new TdlibService(logger);
   proxy = new StreamingProxy(tdlib, logger);
   downloads = new DesktopDownloadManager(store, tdlib, logger);
+  proxy.setActiveDownloadChecker((fid) => downloads.hasActiveDownloadForFile(fid));
 
   await proxy.start();
   const s = store.getSettings();
