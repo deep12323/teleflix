@@ -12,6 +12,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   preferredPlayer: 'auto',
   customPlayerPath: '',
   alwaysResume: false,
+  launchOnStartup: false,
+  runInBackground: false,
   monitoredChannels: []
 };
 

@@ -162,7 +162,17 @@ function registerIpc(): void {
   ipcMain.handle('store:reset-resume', (_, id: string) => store.setResumePoint(id, 0, 0));
 
   ipcMain.handle('settings:get', () => store.getSettings());
-  ipcMain.handle('settings:update', (_, patch: Partial<AppSettings>) => store.updateSettings(patch));
+  ipcMain.handle('settings:update', (_, patch: Partial<AppSettings>) => {
+    const updated = store.updateSettings(patch);
+    if (typeof patch.launchOnStartup === 'boolean' && process.platform === 'win32') {
+      try {
+        app.setLoginItemSettings({ openAtLogin: patch.launchOnStartup });
+      } catch (err) {
+        logger.log('Settings', `openAtLogin error: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    return updated;
+  });
   ipcMain.handle('logs:get', () => logger.getLogs());
   ipcMain.handle('logs:clear', () => logger.clear());
 }

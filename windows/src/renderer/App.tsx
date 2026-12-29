@@ -1142,15 +1142,17 @@ export default function App() {
       {/* Settings & TDLib Login Modal */}
       {showSettings && settings && (
         <div className="modal-backdrop" onClick={() => setShowSettings(false)}>
-          <div className="modal-card" style={{ width: 'min(600px, 100%)' }} onClick={(e) => e.stopPropagation()}>
+          <div className="modal-card" style={{ width: 'min(640px, 100%)' }} onClick={(e) => e.stopPropagation()}>
             <div className="subbar">
-              <div style={{ fontWeight: 700, fontSize: 17 }}>Settings & Telegram (TDLib)</div>
+              <div style={{ fontWeight: 700, fontSize: 17 }}>TELEGRAM & TDLIB SETTINGS</div>
               <button className="btn-secondary" onClick={() => setShowSettings(false)}>Close</button>
             </div>
 
-            <div style={{ padding: 12, borderRadius: 12, background: 'var(--card)', border: '1px solid var(--stroke)', marginBottom: 14 }}>
-              <div style={{ fontWeight: 700, marginBottom: 6 }}>
-                TDLib Status: <span style={{ color: auth.state === 'ready' ? 'var(--success)' : 'var(--warning)' }}>{auth.state}</span>
+            {/* 1. Teleflix Login & Account */}
+            <div style={{ padding: 14, borderRadius: 14, background: 'var(--card)', border: '1px solid var(--stroke)', marginBottom: 12 }}>
+              <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 6 }}>👤 Teleflix Login & Account</div>
+              <div style={{ fontSize: 12.5, marginBottom: 6 }}>
+                TDLib Status: <span style={{ color: auth.state === 'ready' ? 'var(--success)' : 'var(--warning)', fontWeight: 700 }}>{auth.state}</span>
               </div>
               {auth.user && (
                 <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 8 }}>
@@ -1206,92 +1208,167 @@ export default function App() {
                 </div>
               )}
               {auth.state === 'ready' && (
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button className="btn-secondary" onClick={() => void window.teleflix.logout()}>Log Out</button>
-                  <button
-                    className="btn-secondary"
-                    onClick={async () => {
-                      const res = await window.teleflix.clearCache();
-                      showToast(`Cleared ${fmtBytes(res.freedBytes)} TDLib cache`);
-                    }}
-                  >
-                    Clear TDLib Cache
-                  </button>
-                </div>
+                <button className="btn-secondary" onClick={() => void window.teleflix.logout()}>Log Out of Telegram</button>
               )}
             </div>
 
-            <div className="field">
-              <label>Preferred External Player</label>
-              <select
-                value={settings.preferredPlayer}
-                onChange={async (e) => {
-                  setSettings(await window.teleflix.updateSettings({ preferredPlayer: e.target.value as AppSettings['preferredPlayer'] }));
-                }}
-              >
-                <option value="auto">Auto (MPV → VLC → System)</option>
-                <option value="mpv">MPV Player (with auto resume sync)</option>
-                <option value="vlc">VLC Media Player</option>
-                <option value="custom">Custom Executable</option>
-                <option value="system">System Default</option>
-              </select>
-            </div>
-
-            <div className="field">
-              <label>Custom Player Executable</label>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input value={settings.customPlayerPath} readOnly placeholder="Not selected" />
-                <button
-                  className="btn-secondary"
-                  onClick={async () => {
-                    const exe = await window.teleflix.pickExecutable();
-                    if (exe) setSettings(await window.teleflix.updateSettings({ customPlayerPath: exe, preferredPlayer: 'custom' }));
+            {/* 2. Download Location & Storage */}
+            <div style={{ padding: 14, borderRadius: 14, background: 'var(--card)', border: '1px solid var(--stroke)', marginBottom: 12 }}>
+              <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 8 }}>📁 Download Location & Storage</div>
+              <div className="field">
+                <label>Download Folder</label>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input value={settings.downloadDir} readOnly />
+                  <button
+                    className="btn-secondary"
+                    onClick={async () => {
+                      const folder = await window.teleflix.pickFolder();
+                      if (folder) setSettings(await window.teleflix.updateSettings({ downloadDir: folder }));
+                    }}
+                  >
+                    Browse
+                  </button>
+                  <button
+                    className="btn-blue"
+                    onClick={() => void window.teleflix.showInFolder(settings.downloadDir)}
+                  >
+                    Open
+                  </button>
+                </div>
+              </div>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label>Max Concurrent Downloads</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={6}
+                  value={settings.maxConcurrentDownloads}
+                  onChange={async (e) => {
+                    const n = Math.max(1, Math.min(6, parseInt(e.target.value, 10) || 2));
+                    setSettings(await window.teleflix.updateSettings({ maxConcurrentDownloads: n }));
                   }}
-                >
-                  Browse
-                </button>
+                />
               </div>
             </div>
 
-            <div className="field">
-              <label>Download Folder</label>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input value={settings.downloadDir} readOnly />
-                <button
-                  className="btn-secondary"
-                  onClick={async () => {
-                    const folder = await window.teleflix.pickFolder();
-                    if (folder) setSettings(await window.teleflix.updateSettings({ downloadDir: folder }));
+            {/* 3. Video Playback & Startup */}
+            <div style={{ padding: 14, borderRadius: 14, background: 'var(--card)', border: '1px solid var(--stroke)', marginBottom: 12 }}>
+              <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 8 }}>▶ Video Playback & Startup</div>
+              <div className="field">
+                <label>Preferred External Player</label>
+                <select
+                  value={settings.preferredPlayer}
+                  onChange={async (e) => {
+                    setSettings(await window.teleflix.updateSettings({ preferredPlayer: e.target.value as AppSettings['preferredPlayer'] }));
                   }}
                 >
-                  Browse
-                </button>
+                  <option value="auto">Auto (MPV → VLC → System)</option>
+                  <option value="mpv">MPV Player (with auto resume sync)</option>
+                  <option value="vlc">VLC Media Player</option>
+                  <option value="custom">Custom Executable</option>
+                  <option value="system">System Default</option>
+                </select>
               </div>
-            </div>
-
-            <div className="field">
-              <label>Max Concurrent Downloads</label>
-              <input
-                type="number"
-                min={1}
-                max={6}
-                value={settings.maxConcurrentDownloads}
-                onChange={async (e) => {
-                  const n = Math.max(1, Math.min(6, parseInt(e.target.value, 10) || 2));
-                  setSettings(await window.teleflix.updateSettings({ maxConcurrentDownloads: n }));
-                }}
-              />
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
+              <div className="field">
+                <label>Custom Player Executable</label>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input value={settings.customPlayerPath} readOnly placeholder="Not selected" />
+                  <button
+                    className="btn-secondary"
+                    onClick={async () => {
+                      const exe = await window.teleflix.pickExecutable();
+                      if (exe) setSettings(await window.teleflix.updateSettings({ customPlayerPath: exe, preferredPlayer: 'custom' }));
+                    }}
+                  >
+                    Browse
+                  </button>
+                </div>
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer', marginBottom: 6 }}>
                 <input
                   type="checkbox"
                   checked={settings.alwaysResume}
                   onChange={async (e) => setSettings(await window.teleflix.updateSettings({ alwaysResume: e.target.checked }))}
                 />
-                Always auto-resume without asking
+                Always auto-resume playback without asking
               </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.launchOnStartup)}
+                  onChange={async (e) => setSettings(await window.teleflix.updateSettings({ launchOnStartup: e.target.checked }))}
+                />
+                Launch Teleflix automatically on Windows startup
+              </label>
+            </div>
+
+            {/* 4. Background Service & Execution */}
+            <div style={{ padding: 14, borderRadius: 14, background: 'var(--card)', border: '1px solid var(--stroke)', marginBottom: 12 }}>
+              <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 8 }}>⚙ Background Service & Execution</div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer', marginBottom: 4 }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.runInBackground)}
+                  onChange={async (e) => setSettings(await window.teleflix.updateSettings({ runInBackground: e.target.checked }))}
+                />
+                Keep streaming proxy & downloads running in background
+              </label>
+              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                Monitored channels active for automatic stream matching: <b>{settings.monitoredChannels.length}</b>
+              </div>
+            </div>
+
+            {/* 5. App Cache, Storage & Watch History */}
+            <div style={{ padding: 14, borderRadius: 14, background: 'var(--card)', border: '1px solid var(--stroke)', marginBottom: 12 }}>
+              <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 8 }}>🧹 App Cache, Storage & Watch History</div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  className="btn-secondary"
+                  onClick={async () => {
+                    const res = await window.teleflix.clearCache();
+                    showToast(`Cleared ${fmtBytes(res.freedBytes)} TDLib cache`);
+                  }}
+                >
+                  Clear TDLib Cache
+                </button>
+                <button
+                  className="btn-secondary"
+                  onClick={async () => {
+                    await window.teleflix.clearWatchHistory();
+                    setHistory([]);
+                    showToast('Watch History & resume points cleared');
+                  }}
+                >
+                  Clear Watch History
+                </button>
+                <button
+                  className="btn-secondary"
+                  onClick={async () => {
+                    await window.teleflix.clearMyList();
+                    setMyList([]);
+                    showToast('My List cleared');
+                  }}
+                >
+                  Clear My List
+                </button>
+                <button
+                  className="btn-secondary"
+                  onClick={async () => {
+                    await window.teleflix.clearAllDownloads();
+                    showToast('Download list cleared');
+                  }}
+                >
+                  Clear Downloads
+                </button>
+              </div>
+            </div>
+
+            {/* 6. Diagnostic & Streaming Logs */}
+            <div style={{ padding: 14, borderRadius: 14, background: 'var(--card)', border: '1px solid var(--stroke)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 14 }}>📋 Diagnostic & Streaming Logs</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>View, refresh, clear, or copy TDLib & proxy logs</div>
+              </div>
               <button
                 className="btn-blue"
                 onClick={async () => {
@@ -1299,7 +1376,7 @@ export default function App() {
                   setShowLogs(true);
                 }}
               >
-                📋 Diagnostic Logs
+                Open Logs
               </button>
             </div>
           </div>
