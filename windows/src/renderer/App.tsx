@@ -1255,6 +1255,16 @@ export default function App() {
             <div className="subbar">
               <div style={{ fontWeight: 700, fontSize: 16 }}>📋 Diagnostic & Streaming Logs</div>
               <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  className="btn-blue"
+                  onClick={async () => {
+                    const text = logs.map((l) => `[${l.timestamp}] [${l.tag}] ${l.message}`).join('\n');
+                    await window.teleflix.copyText(text || 'No logs recorded yet.');
+                    showToast('Logs copied to clipboard');
+                  }}
+                >
+                  Copy
+                </button>
                 <button className="btn-secondary" onClick={async () => { await window.teleflix.clearLogs(); setLogs([]); }}>Clear</button>
                 <button className="btn-secondary" onClick={async () => setLogs(await window.teleflix.getLogs())}>Refresh</button>
                 <button className="btn-secondary" onClick={() => setShowLogs(false)}>Close</button>
