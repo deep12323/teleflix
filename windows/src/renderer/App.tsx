@@ -566,6 +566,46 @@ export default function App() {
           </div>
         )}
 
+        {item.type === 'telegram_media' && (() => {
+          const fname = (item.originalFileName || item.title || '').toLowerCase();
+          const isZip =
+            item.mimeType === 'application/zip' ||
+            item.mimeType === 'application/x-zip-compressed' ||
+            /\.zip(\.\d{3})?$|\.z\d{2,3}$|\.rar$|\.7z(\.\d{3})?$/i.test(fname) ||
+            Boolean(item.rating && item.rating.toLowerCase().includes('archive'));
+          const partCount = item.parts?.length || 0;
+          const isSplit = partCount > 1 || Boolean(item.rating && item.rating.toLowerCase().includes('split'));
+          if (!isZip && !isSplit) return null;
+
+          const label = isZip && isSplit
+            ? `🗄️ Split ZIP${partCount > 1 ? ` (${partCount} parts)` : ''}`
+            : isZip
+            ? '🗄️ ZIP Archive'
+            : `📦 Split Video${partCount > 1 ? ` (${partCount} parts)` : ''}`;
+          const bg = isZip ? 'rgba(245, 158, 11, 0.92)' : 'rgba(59, 130, 246, 0.92)';
+
+          return (
+            <div
+              style={{
+                position: 'absolute',
+                left: 8,
+                bottom: 58,
+                padding: '2px 7px',
+                borderRadius: 6,
+                background: bg,
+                color: '#fff',
+                fontSize: 10,
+                fontWeight: 800,
+                letterSpacing: 0.2,
+                boxShadow: '0 2px 6px rgba(0,0,0,0.45)',
+                pointerEvents: 'none'
+              }}
+            >
+              {label}
+            </div>
+          );
+        })()}
+
         <div className="card-body">
           <div className="card-title">{cleanTitle(item.title)}</div>
           <div className="card-meta">
@@ -985,7 +1025,32 @@ export default function App() {
                   streamMatches.map((m) => (
                     <div key={m.item.id} className="ep-row">
                       <div style={{ flex: 1 }}>
-                        <div style={{ fontSize: 13, fontWeight: 600 }}>{cleanTitle(m.item.title)}</div>
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>
+                          {cleanTitle(m.item.title)}{' '}
+                          {(() => {
+                            const fn = (m.item.originalFileName || m.item.title || '').toLowerCase();
+                            const isZip = /\.zip(\.\d{3})?$|\.z\d{2,3}$|\.rar$|\.7z(\.\d{3})?$/i.test(fn) || Boolean(m.item.rating?.toLowerCase().includes('archive'));
+                            const pc = m.item.parts?.length || 0;
+                            const isSplit = pc > 1 || Boolean(m.item.rating?.toLowerCase().includes('split'));
+                            if (!isZip && !isSplit) return null;
+                            const tag = isZip && isSplit ? `🗄️ Split ZIP (${pc})` : isZip ? '🗄️ ZIP' : `📦 Split (${pc})`;
+                            return (
+                              <span
+                                style={{
+                                  marginLeft: 6,
+                                  padding: '1px 6px',
+                                  borderRadius: 5,
+                                  background: isZip ? 'rgba(245,158,11,0.22)' : 'rgba(59,130,246,0.22)',
+                                  color: isZip ? '#fcd34d' : '#93c5fd',
+                                  fontSize: 10.5,
+                                  fontWeight: 700
+                                }}
+                              >
+                                {tag}
+                              </span>
+                            );
+                          })()}
+                        </div>
                         <div style={{ fontSize: 11.5, color: 'var(--success)' }}>
                           {m.quality} • {fmtBytes(m.item.fileSize)} • {m.channelTitle} • Match {m.score}
                         </div>
