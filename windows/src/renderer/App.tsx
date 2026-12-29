@@ -1006,8 +1006,7 @@ export default function App() {
                       </div>
                     )}
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontWeight: 700, marginBottom: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ch.title}</div>
-                      <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{ch.rating} • {ch.overview}</div>
+                      <div style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ch.title}</div>
                     </div>
                     <button
                       className="btn-secondary"
