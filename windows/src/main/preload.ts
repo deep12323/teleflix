@@ -19,7 +19,7 @@ export const teleflixApi = {
   sendPassword: (password: string): Promise<AuthStatus> => ipcRenderer.invoke('auth:password', password),
   logout: (): Promise<void> => ipcRenderer.invoke('auth:logout'),
   getCacheSize: (): Promise<number> => ipcRenderer.invoke('tdlib:cache-size'),
-  getStorageBreakdown: (): Promise<{ cacheBytes: number; tdlibDbBytes: number }> =>
+  getStorageBreakdown: (): Promise<{ cacheBytes: number; tdlibDbBytes: number; otherBytes: number }> =>
     ipcRenderer.invoke('tdlib:storage-breakdown'),
   clearCache: (clearPosters = true): Promise<{ freedBytes: number }> => ipcRenderer.invoke('tdlib:clear-cache', clearPosters),
   probeZipCompression: (fileId: number, totalSize = 0): Promise<number> => ipcRenderer.invoke('proxy:probe-zip', fileId, totalSize),

@@ -1275,6 +1275,10 @@ export class TdlibService extends EventEmitter {
     return this.getDirSize(filesDir);
   }
 
+  getUserDataTotalBytes(): number {
+    return this.getDirSize(app.getPath('userData'));
+  }
+
   async getStorageBreakdown(): Promise<{ tdlibFilesBytes: number; tdlibDbBytes: number }> {
     const tdRoot = path.join(app.getPath('userData'), 'tdlib');
     // Use TDLib's getStorageStatisticsFast to report TRUE downloaded bytes

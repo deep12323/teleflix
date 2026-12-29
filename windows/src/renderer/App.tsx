@@ -163,6 +163,7 @@ export default function App() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [cacheSizeBytes, setCacheSizeBytes] = useState<number>(0);
   const [tdlibDbBytes, setTdlibDbBytes] = useState<number>(0);
+  const [otherDataBytes, setOtherDataBytes] = useState<number>(0);
   const [toast, setToast] = useState<string | null>(null);
   const lastLaunchRef = useRef<number>(0);
 
@@ -246,6 +247,7 @@ export default function App() {
     void window.teleflix.getStorageBreakdown().then((b) => {
       setCacheSizeBytes(b.cacheBytes);
       setTdlibDbBytes(b.tdlibDbBytes);
+      setOtherDataBytes(b.otherBytes);
     });
   }, [showSettings]);
 
@@ -2063,7 +2065,7 @@ export default function App() {
             <div style={{ padding: 14, borderRadius: 14, background: 'var(--card)', border: '1px solid var(--stroke)', marginBottom: 12 }}>
               <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>🧹 App Cache, Storage & Watch History</div>
               <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 10 }}>
-                Cache: <b style={{ color: '#fff' }}>{fmtBytes(cacheSizeBytes)}</b>  •  TDLib Data: <b style={{ color: '#fff' }}>{fmtBytes(tdlibDbBytes)}</b>
+                Cache: <b style={{ color: '#fff' }}>{fmtBytes(cacheSizeBytes)}</b>  •  TDLib Data: <b style={{ color: '#fff' }}>{fmtBytes(tdlibDbBytes)}</b>  •  Other: <b style={{ color: '#fff' }}>{fmtBytes(otherDataBytes)}</b>
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button
@@ -2073,6 +2075,7 @@ export default function App() {
                     const b = await window.teleflix.getStorageBreakdown();
                     setCacheSizeBytes(b.cacheBytes);
                     setTdlibDbBytes(b.tdlibDbBytes);
+                    setOtherDataBytes(b.otherBytes);
                     showToast(`Cleared ${fmtBytes(res.freedBytes)} video cache (posters kept)`);
                   }}
                 >
@@ -2085,6 +2088,7 @@ export default function App() {
                     const b = await window.teleflix.getStorageBreakdown();
                     setCacheSizeBytes(b.cacheBytes);
                     setTdlibDbBytes(b.tdlibDbBytes);
+                    setOtherDataBytes(b.otherBytes);
                     showToast(`Cleared ${fmtBytes(res.freedBytes)} cache & posters`);
                   }}
                 >

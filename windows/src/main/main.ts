@@ -66,9 +66,12 @@ function registerIpc(): void {
   ipcMain.handle('tdlib:storage-breakdown', async () => {
     const td = await tdlib.getStorageBreakdown();
     const chromiumCacheBytes = await session.defaultSession.getCacheSize().catch(() => 0);
+    const totalUserDataBytes = tdlib.getUserDataTotalBytes();
+    const otherBytes = Math.max(0, totalUserDataBytes - td.tdlibFilesBytes - td.tdlibDbBytes - chromiumCacheBytes);
     return {
       cacheBytes: td.tdlibFilesBytes + chromiumCacheBytes,
-      tdlibDbBytes: td.tdlibDbBytes
+      tdlibDbBytes: td.tdlibDbBytes,
+      otherBytes
     };
   });
   ipcMain.handle('tdlib:clear-cache', async (_, clearPosters = true) => {
