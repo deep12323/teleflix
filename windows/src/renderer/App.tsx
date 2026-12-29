@@ -1078,7 +1078,7 @@ export default function App() {
                           {m.quality} • {fmtBytes(m.item.fileSize)} • {m.channelTitle} • Match {m.score}
                         </div>
                       </div>
-                      <button className="btn-primary" style={{ padding: '6px 10px' }} onClick={() => void launchPlayWithResumeCheck(m.item)}>▶ Play</button>
+                      <button className="btn-primary" style={{ padding: '6px 10px' }} onClick={() => void handleCardClick(m.item)}>▶ Play</button>
                       <button className="btn-blue" style={{ padding: '6px 10px' }} onClick={() => requestDownload(m.item)}>↓</button>
                     </div>
                   ))
