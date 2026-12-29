@@ -135,13 +135,19 @@ object PlayerHelper {
                 handlePlayerLaunch(activity, streamUrl, title, savedPositionMs, mediaId)
             } else {
                 val formattedTime = formatMillisToTime(savedPositionMs)
-                AlertDialog.Builder(activity)
-                    .setTitle("Resume Playback")
-                    .setMessage("You previously watched '$title' up to $formattedTime.\n\nDo you want to resume where you left off or start from the beginning?")
-                    .setPositiveButton("▶ Resume ($formattedTime)") { _, _ ->
+                UITheme.showConfirmDialog(
+                    context = activity,
+                    title = "Resume Playback",
+                    message = "You previously watched '$title' up to $formattedTime.\n\nResume where you left off or start from the beginning?",
+                    positiveText = "▶ Resume ($formattedTime)",
+                    negativeText = "Start Over",
+                    neutralText = "Cancel",
+                    icon = "▶",
+                    accentHex = UITheme.PRIMARY,
+                    onPositive = {
                         handlePlayerLaunch(activity, streamUrl, title, savedPositionMs, mediaId)
-                    }
-                    .setNegativeButton("🔄 Start Over") { _, _ ->
+                    },
+                    onNegative = {
                         val editLink = prefsLink.edit()
                         val editTitle = prefsTitle.edit()
                         if (mediaId.isNotBlank()) {
@@ -153,8 +159,7 @@ object PlayerHelper {
                         editTitle.apply()
                         handlePlayerLaunch(activity, streamUrl, title, 0L, mediaId)
                     }
-                    .setNeutralButton("Cancel", null)
-                    .show()
+                )
             }
         } else {
             handlePlayerLaunch(activity, streamUrl, title, 0L, mediaId)

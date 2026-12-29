@@ -91,6 +91,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tabScroll: HorizontalScrollView
     private lateinit var tabRow: LinearLayout
     private lateinit var fabSelectChats: ImageButton
+    private var isSelectionMode = false
+    private val selectedItemIds = linkedSetOf<String>()
+    private val selectedItemsMap = linkedMapOf<String, MediaItem>()
+    private lateinit var selectionActionBar: LinearLayout
+    private lateinit var selectionCountText: TextView
+    private lateinit var selectionSelectAllBtn: TextView
+    private lateinit var selectionDownloadBtn: TextView
     private lateinit var searchContainer: LinearLayout
     private lateinit var categoryHeaderLayout: LinearLayout
     private lateinit var channelRefreshButton: TextView
@@ -594,6 +601,10 @@ class MainActivity : AppCompatActivity() {
 
         // Media Grid
         mediaAdapter = MediaAdapter(mediaList, { item ->
+            if (isSelectionMode) {
+                toggleItemSelection(item)
+                return@MediaAdapter
+            }
             when (item.type) {
                 "channel" -> {
                     val gridManager = recyclerView.layoutManager as? GridLayoutManager
@@ -983,6 +994,101 @@ class MainActivity : AppCompatActivity() {
             }
         }
         mainContainer.addView(fabSelectChats)
+
+        selectionActionBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            background = UITheme.createCardShape(this@MainActivity, "#F0151822", 18, UITheme.PRIMARY, 1)
+            elevation = UITheme.dpToPx(this@MainActivity, 12).toFloat()
+            val pH = UITheme.dpToPx(this@MainActivity, 12)
+            val pV = UITheme.dpToPx(this@MainActivity, 10)
+            setPadding(pH, pV, pH, pV)
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = android.view.Gravity.BOTTOM
+                val mH = UITheme.dpToPx(this@MainActivity, 12)
+                val mB = UITheme.dpToPx(this@MainActivity, 18)
+                setMargins(mH, 0, mH, mB)
+            }
+            visibility = android.view.View.GONE
+        }
+
+        val selectionCloseBtn = TextView(this).apply {
+            text = "✕"
+            textSize = 15f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor("#CBD5E1"))
+            gravity = android.view.Gravity.CENTER
+            background = UITheme.createCardShape(this@MainActivity, "#22FFFFFF", 10, "#33FFFFFF", 1)
+            val p = UITheme.dpToPx(this@MainActivity, 8)
+            setPadding(p + UITheme.dpToPx(this@MainActivity, 2), p, p + UITheme.dpToPx(this@MainActivity, 2), p)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { exitSelectionMode() }
+        }
+
+        selectionCountText = TextView(this).apply {
+            text = "0 selected"
+            textSize = 13.5f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(UITheme.dpToPx(this@MainActivity, 10), 0, UITheme.dpToPx(this@MainActivity, 6), 0)
+            }
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+
+        selectionSelectAllBtn = TextView(this).apply {
+            text = "Select All"
+            textSize = 12f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(UITheme.ACCENT_BLUE))
+            gravity = android.view.Gravity.CENTER
+            background = UITheme.createCardShape(this@MainActivity, "#1A3B82F6", 10, UITheme.ACCENT_BLUE, 1)
+            val pH = UITheme.dpToPx(this@MainActivity, 10)
+            val pV = UITheme.dpToPx(this@MainActivity, 8)
+            setPadding(pH, pV, pH, pV)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(0, 0, UITheme.dpToPx(this@MainActivity, 8), 0)
+            }
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { toggleSelectAllVisible() }
+        }
+
+        selectionDownloadBtn = TextView(this).apply {
+            text = "📥 Download"
+            textSize = 12.5f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = android.view.Gravity.CENTER
+            background = UITheme.createCardShape(this@MainActivity, UITheme.PRIMARY, 10, UITheme.PRIMARY, 0)
+            val pH = UITheme.dpToPx(this@MainActivity, 12)
+            val pV = UITheme.dpToPx(this@MainActivity, 8)
+            setPadding(pH, pV, pH, pV)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                val chosen = selectedItemsMap.values.toList()
+                if (chosen.isEmpty()) {
+                    Toast.makeText(this@MainActivity, "Select at least one video to download", Toast.LENGTH_SHORT).show()
+                } else {
+                    downloadSelectedItems(chosen)
+                }
+            }
+        }
+
+        selectionActionBar.addView(selectionCloseBtn)
+        selectionActionBar.addView(selectionCountText)
+        selectionActionBar.addView(selectionSelectAllBtn)
+        selectionActionBar.addView(selectionDownloadBtn)
+        mainContainer.addView(selectionActionBar)
 
         applyOrientationLayout(isLandscape)
 
@@ -1384,11 +1490,26 @@ class MainActivity : AppCompatActivity() {
         } else {
             loadingText.visibility = android.view.View.GONE
             updateCategoryBanner("$label (${libraryItems.size} titles)  •  [ 🗑️ Clear List ]  •  [ ⬅ Back ]", isClickable = true) {
-                val opts = arrayOf("🗑️ Clear My List", "🏠 Back to Home")
-                AlertDialog.Builder(this)
-                    .setTitle("📚 My List Options")
-                    .setItems(opts) { _, which ->
-                        if (which == 0) {
+                UITheme.showActionSheet(
+                    context = this,
+                    title = "My List Options",
+                    subtitle = "${libraryItems.size} saved title${if (libraryItems.size == 1) "" else "s"}",
+                    actions = listOf(
+                        UITheme.DialogAction(
+                            icon = "⌂",
+                            title = "Back to Home",
+                            subtitle = "Return to Discovery feed",
+                            accentHex = UITheme.ACCENT_BLUE
+                        ) {
+                            loadDiscoveryHome("home")
+                        },
+                        UITheme.DialogAction(
+                            icon = "🗑",
+                            title = "Clear My List",
+                            subtitle = "Remove all saved titles from your list",
+                            accentHex = UITheme.PRIMARY,
+                            isDanger = true
+                        ) {
                             LibraryManager.clearLibrary(this)
                             mediaList.clear()
                             mediaAdapter?.notifyDataSetChanged()
@@ -1396,12 +1517,9 @@ class MainActivity : AppCompatActivity() {
                             loadingText.text = "Your List is empty."
                             loadingText.visibility = android.view.View.VISIBLE
                             Toast.makeText(this, "My List cleared", Toast.LENGTH_SHORT).show()
-                        } else {
-                            loadDiscoveryHome("home")
                         }
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
+                    )
+                )
             }
         }
     }
@@ -1434,10 +1552,15 @@ class MainActivity : AppCompatActivity() {
             } else {
                 loadingText.visibility = android.view.View.GONE
                 updateCategoryBanner("$label  •  [ 🗑️ Clear History ]", isClickable = true) {
-                    AlertDialog.Builder(this)
-                        .setTitle("Clear Watch History?")
-                        .setMessage("Are you sure you want to permanently delete your entire Watch History and saved playback positions?")
-                        .setPositiveButton("Clear All") { _, _ ->
+                    UITheme.showConfirmDialog(
+                        context = this,
+                        title = "Clear Watch History?",
+                        message = "Are you sure you want to permanently delete your entire Watch History and saved playback positions?",
+                        positiveText = "Clear All",
+                        negativeText = "Cancel",
+                        icon = "🗑",
+                        isDanger = true,
+                        onPositive = {
                             clearWatchHistory()
                             mediaList.clear()
                             mediaAdapter?.notifyDataSetChanged()
@@ -1445,8 +1568,7 @@ class MainActivity : AppCompatActivity() {
                             loadingText.visibility = android.view.View.VISIBLE
                             updateCategoryBanner(label)
                         }
-                        .setNegativeButton("Cancel", null)
-                        .show()
+                    )
                 }
             }
             return
@@ -1838,10 +1960,15 @@ class MainActivity : AppCompatActivity() {
             } else {
                 loadingText.visibility = android.view.View.GONE
                 updateCategoryBanner("$label  •  [ 🗑️ Clear History ]", isClickable = true) {
-                    AlertDialog.Builder(this)
-                        .setTitle("Clear Watch History?")
-                        .setMessage("Are you sure you want to permanently delete your entire Watch History and saved playback positions?")
-                        .setPositiveButton("🗑️ Clear All") { _, _ ->
+                    UITheme.showConfirmDialog(
+                        context = this,
+                        title = "Clear Watch History?",
+                        message = "Are you sure you want to permanently delete your entire Watch History and saved playback positions?",
+                        positiveText = "Clear All",
+                        negativeText = "Cancel",
+                        icon = "🗑",
+                        isDanger = true,
+                        onPositive = {
                             getSharedPreferences("teleflix_watch_history", android.content.Context.MODE_PRIVATE).edit().clear().apply()
                             getSharedPreferences("teleflix_resume_points", android.content.Context.MODE_PRIVATE).edit().clear().apply()
                             getSharedPreferences("TeleflixResume", android.content.Context.MODE_PRIVATE).edit().clear().apply()
@@ -1852,8 +1979,7 @@ class MainActivity : AppCompatActivity() {
                             loadingText.visibility = android.view.View.VISIBLE
                             Toast.makeText(this, "Watch history deleted", Toast.LENGTH_SHORT).show()
                         }
-                        .setNegativeButton("Cancel", null)
-                        .show()
+                    )
                 }
             }
             return
@@ -2230,6 +2356,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadTelegramChannelsCatalog() {
+        exitSelectionMode()
         val prevChannel = currentOpenChannelId
         isInSearchMode = false
         isBrowsingFromBeginning = false
@@ -2374,6 +2501,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadTelegramChannelMedia(channelUsername: String, title: String) {
+        exitSelectionMode()
         if (currentOpenChannelId == null && isTelegramCatalogMode) {
             val gridManager = recyclerView.layoutManager as? GridLayoutManager
             savedChannelsCatalogScrollState = gridManager?.onSaveInstanceState()
@@ -2483,6 +2611,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadTelegramTopicMedia(topicKey: String, topicTitle: String) {
+        exitSelectionMode()
         val parts = topicKey.split("_", limit = 4)
         val topicId = parts.getOrNull(2)?.toIntOrNull() ?: 0
         val channelUsername = parts.getOrNull(3) ?: currentOpenChannelId ?: ""
@@ -4550,13 +4679,19 @@ class MainActivity : AppCompatActivity() {
                 handlePlayerLaunch(streamUrl, title, savedPositionMs, mediaId)
             } else {
                 val formattedTime = formatMillisToTime(savedPositionMs)
-                AlertDialog.Builder(this)
-                    .setTitle("Resume Playback")
-                    .setMessage("You previously watched '$title' up to $formattedTime.\n\nDo you want to resume where you left off or start from the beginning?")
-                    .setPositiveButton("▶ Resume ($formattedTime)") { _, _ ->
+                UITheme.showConfirmDialog(
+                    context = this,
+                    title = "Resume Playback",
+                    message = "You previously watched '$title' up to $formattedTime.\n\nResume where you left off or start from the beginning?",
+                    positiveText = "▶ Resume ($formattedTime)",
+                    negativeText = "Start Over",
+                    neutralText = "Cancel",
+                    icon = "▶",
+                    accentHex = UITheme.PRIMARY,
+                    onPositive = {
                         handlePlayerLaunch(streamUrl, title, savedPositionMs, mediaId)
-                    }
-                    .setNegativeButton("🔄 Start Over") { _, _ ->
+                    },
+                    onNegative = {
                         val editLink = prefsLink.edit()
                         val editTitle = prefsTitle.edit()
                         if (mediaId.isNotBlank()) {
@@ -4568,8 +4703,7 @@ class MainActivity : AppCompatActivity() {
                         editTitle.apply()
                         handlePlayerLaunch(streamUrl, title, 0L, mediaId)
                     }
-                    .setNeutralButton("Cancel", null)
-                    .show()
+                )
             }
         } else {
             handlePlayerLaunch(streamUrl, title, 0L, mediaId)
@@ -5756,14 +5890,288 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun isSelectableForBatch(item: MediaItem): Boolean {
+        return item.type != "channel" &&
+            item.type != "topic" &&
+            item.type != "hero_billboard" &&
+            item.type != "horizontal_row" &&
+            item.id != "watch_history" &&
+            item.id != "settings"
+    }
+
+    private fun enterSelectionMode(initialItem: MediaItem? = null) {
+        isSelectionMode = true
+        selectedItemIds.clear()
+        selectedItemsMap.clear()
+        if (initialItem != null && isSelectableForBatch(initialItem)) {
+            selectedItemIds.add(initialItem.id)
+            selectedItemsMap[initialItem.id] = initialItem
+        }
+        updateSelectionUi()
+    }
+
+    private fun exitSelectionMode() {
+        if (!isSelectionMode && selectedItemIds.isEmpty()) return
+        isSelectionMode = false
+        selectedItemIds.clear()
+        selectedItemsMap.clear()
+        if (::selectionActionBar.isInitialized) selectionActionBar.visibility = android.view.View.GONE
+        if (::fabSelectChats.isInitialized) fabSelectChats.visibility = android.view.View.VISIBLE
+        mediaAdapter?.setSelectionState(false, emptySet())
+    }
+
+    private fun toggleItemSelection(item: MediaItem) {
+        if (!isSelectableForBatch(item)) return
+        if (item.id in selectedItemIds) {
+            selectedItemIds.remove(item.id)
+            selectedItemsMap.remove(item.id)
+        } else {
+            selectedItemIds.add(item.id)
+            selectedItemsMap[item.id] = item
+        }
+        updateSelectionUi()
+    }
+
+    private fun toggleSelectAllVisible() {
+        val selectable = mediaList.filter { isSelectableForBatch(it) }
+        if (selectable.isEmpty()) return
+        val allSelected = selectable.all { it.id in selectedItemIds }
+        if (allSelected) {
+            selectedItemIds.clear()
+            selectedItemsMap.clear()
+        } else {
+            for (m in selectable) {
+                selectedItemIds.add(m.id)
+                selectedItemsMap[m.id] = m
+            }
+        }
+        updateSelectionUi()
+    }
+
+    private fun updateSelectionUi() {
+        if (::selectionActionBar.isInitialized) {
+            selectionActionBar.visibility = if (isSelectionMode) android.view.View.VISIBLE else android.view.View.GONE
+        }
+        if (::fabSelectChats.isInitialized) {
+            fabSelectChats.visibility = if (isSelectionMode) android.view.View.GONE else android.view.View.VISIBLE
+        }
+        val count = selectedItemIds.size
+        if (::selectionCountText.isInitialized) {
+            selectionCountText.text = if (count == 1) "1 selected" else "$count selected"
+        }
+        if (::selectionDownloadBtn.isInitialized) {
+            selectionDownloadBtn.text = if (count > 0) "📥 Download ($count)" else "📥 Download"
+            selectionDownloadBtn.alpha = if (count > 0) 1.0f else 0.5f
+        }
+        if (::selectionSelectAllBtn.isInitialized) {
+            val selectable = mediaList.filter { isSelectableForBatch(it) }
+            val allSelected = selectable.isNotEmpty() && selectable.all { it.id in selectedItemIds }
+            selectionSelectAllBtn.text = if (allSelected) "Clear" else "Select All"
+        }
+        mediaAdapter?.setSelectionState(isSelectionMode, selectedItemIds)
+    }
+
+    private fun downloadSelectedItems(items: List<MediaItem>) {
+        exitSelectionMode()
+
+        var queuedCount = 0
+        var resolvingCount = 0
+        var skippedCount = 0
+        val toResolve = mutableListOf<MediaItem>()
+
+        for (item in items) {
+            if (!isSelectableForBatch(item)) {
+                skippedCount++
+                continue
+            }
+
+            val cleanOriginalName = item.originalFileName.removePrefix("📺 ").removePrefix("🗄️ ").removePrefix("📦 ").trim()
+            val cleanDisplayTitle = item.title.removePrefix("Select:").removePrefix("Select").removePrefix("📺 ").removePrefix("🗄️ ").removePrefix("📦 ").trim()
+            val originalName = cleanOriginalName.ifBlank { cleanDisplayTitle }
+            val fileName = DownloadManager.sanitizeFileName(originalName)
+
+            val cachedParts = telegramGroupPartsCache[item.id]
+            val parts = if (item.groupedFiles.isNotEmpty()) {
+                item.groupedFiles.map {
+                    val pId = it.id.removePrefix("single_").removePrefix("stream_").removePrefix("zip_")
+                    val pParts = pId.split("_")
+                    val cId = pParts.getOrNull(0)?.toLongOrNull() ?: 0L
+                    val mId = pParts.getOrNull(1)?.toLongOrNull() ?: 0L
+                    val fId = extractFileIdFromUrl(it.streamUrl) ?: 0
+                    val sz = if (it.fileSize > 0) it.fileSize else extractSizeFromUrl(it.streamUrl)
+                    TelegramVideoMessage(
+                        messageId = mId,
+                        chatId = cId,
+                        fileName = it.originalFileName.ifBlank { it.title },
+                        fileSize = sz,
+                        duration = 0,
+                        fileId = fId,
+                        mimeType = "video/mp4",
+                        caption = ""
+                    )
+                }
+            } else {
+                cachedParts ?: emptyList()
+            }
+
+            val isZip = item.id.startsWith("zip_") || TelegramRepository.isZipArchiveFilename(originalName) || parts.any { TelegramRepository.isZipArchiveFilename(it.fileName) }
+            val isSplit = item.id.startsWith("group_") || item.type == "history_group" || parts.size > 1
+
+            if (!isZip && isSplit) {
+                if (parts.isNotEmpty()) {
+                    val validParts = parts
+                        .filter { it.fileSize > 0 }
+                        .distinctBy { if (it.messageId != 0L) "${it.chatId}_${it.messageId}" else it.fileName }
+                        .sortedWith(compareBy({ extractPartNumber(it.fileName) }, { it.messageId }, { it.fileName }))
+                    val finalParts = if (validParts.isNotEmpty()) validParts else parts
+                    DownloadManager.startMultiPartDownload(this, originalName, fileName, finalParts, item.posterUrl)
+                    queuedCount++
+                    continue
+                } else {
+                    toResolve.add(item)
+                    resolvingCount++
+                    continue
+                }
+            }
+
+            val streamInfo = telegramStreamCache[item.id]
+            val rawUrl = streamInfo?.first ?: item.streamUrl
+            val fileId = extractFileIdFromUrl(rawUrl)
+
+            if (fileId != null && fileId != 0) {
+                val rest = item.id.removePrefix("single_").removePrefix("stream_").removePrefix("automovie_").removePrefix("zip_")
+                val pList = rest.split("_")
+                val chatId = pList.getOrNull(0)?.toLongOrNull() ?: 0L
+                val messageId = pList.getOrNull(1)?.toLongOrNull() ?: 0L
+                val totalBytes = if (item.fileSize > 0) item.fileSize else extractSizeFromUrl(rawUrl)
+
+                DownloadManager.startDownload(
+                    context = this,
+                    title = originalName,
+                    fileName = fileName,
+                    fileId = fileId,
+                    chatId = chatId,
+                    messageId = messageId,
+                    posterUrl = item.posterUrl,
+                    totalBytes = totalBytes
+                )
+                queuedCount++
+                continue
+            }
+
+            if (item.type == "telegram_media" || item.streamUrl.contains("/stream") || item.streamUrl.contains("http") || item.id.contains("_")) {
+                toResolve.add(item)
+                resolvingCount++
+            } else {
+                skippedCount++
+            }
+        }
+
+        val summary = buildString {
+            if (queuedCount > 0) append("Queued $queuedCount download${if (queuedCount == 1) "" else "s"} 📥")
+            if (resolvingCount > 0) {
+                if (isNotEmpty()) append(" • ")
+                append("Resolving $resolvingCount link${if (resolvingCount == 1) "" else "s"}...")
+            }
+            if (skippedCount > 0 && queuedCount == 0 && resolvingCount == 0) {
+                append("No directly downloadable videos selected")
+            }
+        }
+        if (summary.isNotBlank()) {
+            Toast.makeText(this, summary, Toast.LENGTH_SHORT).show()
+        }
+
+        if (toResolve.isNotEmpty()) {
+            CoroutineScope(Dispatchers.Main).launch {
+                var resolvedSuccess = 0
+                var resolvedFail = 0
+                val channelCache = mutableMapOf<Long, List<DisplayItem.Group>>()
+
+                for (item in toResolve) {
+                    val cleanOriginalName = item.originalFileName.removePrefix("📺 ").removePrefix("🗄️ ").removePrefix("📦 ").trim()
+                    val cleanDisplayTitle = item.title.removePrefix("Select:").removePrefix("Select").removePrefix("📺 ").removePrefix("🗄️ ").removePrefix("📦 ").trim()
+                    val originalName = cleanOriginalName.ifBlank { cleanDisplayTitle }
+                    val fileName = DownloadManager.sanitizeFileName(originalName)
+
+                    val cleanId = item.id.removePrefix("single_").removePrefix("stream_").removePrefix("automovie_").removePrefix("zip_").removePrefix("group_")
+                    val pList = cleanId.split("_")
+                    val chatId = pList.getOrNull(0)?.toLongOrNull() ?: 0L
+                    val messageId = pList.getOrNull(1)?.toLongOrNull() ?: 0L
+
+                    if (item.id.startsWith("group_") && chatId != 0L) {
+                        val groups = channelCache.getOrPut(chatId) {
+                            withContext(Dispatchers.IO) {
+                                val mediaMessages = TelegramRepository.fetchChannelMedia(chatId.toString(), limit = 200).first
+                                TelegramRepository.groupAndPreserveOrder(mediaMessages).filterIsInstance<DisplayItem.Group>()
+                            }
+                        }
+                        val matchGroup = groups.find {
+                            it.group.baseName.equals(originalName, ignoreCase = true) ||
+                                it.group.parts.any { p -> item.streamUrl.contains(p.fileId.toString()) }
+                        }
+                        val resolvedParts = matchGroup?.group?.parts ?: emptyList()
+                        if (resolvedParts.isNotEmpty()) {
+                            telegramGroupPartsCache[item.id] = resolvedParts
+                            DownloadManager.startMultiPartDownload(this@MainActivity, originalName, fileName, resolvedParts, item.posterUrl)
+                            resolvedSuccess++
+                            continue
+                        }
+                    }
+
+                    if (chatId != 0L && messageId != 0L) {
+                        val freshUrl = withContext(Dispatchers.IO) {
+                            TelegramRepository.getFreshMediaUrl(chatId, messageId)
+                        }
+                        val freshId = freshUrl?.let { extractFileIdFromUrl(it) }
+                        if (freshId != null && freshId != 0) {
+                            DownloadManager.startDownload(
+                                context = this@MainActivity,
+                                title = originalName,
+                                fileName = fileName,
+                                fileId = freshId,
+                                chatId = chatId,
+                                messageId = messageId,
+                                posterUrl = item.posterUrl
+                            )
+                            resolvedSuccess++
+                            continue
+                        }
+                    }
+                    resolvedFail++
+                }
+
+                if (resolvedSuccess > 0 || resolvedFail > 0) {
+                    val msg = buildString {
+                        if (resolvedSuccess > 0) append("Added $resolvedSuccess more to downloads 📥")
+                        if (resolvedFail > 0) {
+                            if (isNotEmpty()) append(" • ")
+                            append("$resolvedFail failed to resolve")
+                        }
+                    }
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     private fun handleItemLongPress(item: MediaItem): Boolean {
         if (item.id == "watch_history" || item.id == "settings") return false
 
+        if (isSelectionMode && item.type != "channel") {
+            toggleItemSelection(item)
+            return true
+        }
+
         if (item.type == "channel") {
-            AlertDialog.Builder(this)
-                .setTitle("Remove Monitored Channel")
-                .setMessage("Remove '${item.title}' from your monitored channels list?")
-                .setPositiveButton("Remove") { dialog, _ ->
+            UITheme.showConfirmDialog(
+                context = this,
+                title = "Remove Channel?",
+                message = "Remove '${item.title}' from your monitored channels list?",
+                positiveText = "Remove",
+                negativeText = "Cancel",
+                icon = "🗑",
+                isDanger = true,
+                onPositive = {
                     val currentChannels = TelegramRepository.getCustomChannels(this)
                     val updatedChannels = currentChannels.filterNot { ch ->
                         ch.equals(item.id, ignoreCase = true) ||
@@ -5773,110 +6181,639 @@ class MainActivity : AppCompatActivity() {
                     TelegramRepository.saveCustomChannels(this, updatedChannels)
                     Toast.makeText(this, "Removed '${item.title}' from monitored channels", Toast.LENGTH_SHORT).show()
                     loadTelegramChannelsCatalog()
-                    dialog.dismiss()
                 }
-                .setNegativeButton("Cancel") { dialog, _ ->
-                    dialog.dismiss()
-                }
-                .show()
+            )
             return true
         }
         
         val isLibraryTab = selectedCategory == "library/list"
         val isHistoryTab = selectedCategory == "history/list"
-        val options = when {
-            isLibraryTab -> arrayOf("🗑️ Remove from Library", "Cancel")
-            isHistoryTab -> arrayOf("🗑️ Delete from Watch History", "🧹 Clear Entire Watch History", "Cancel")
-            else -> arrayOf("🗑️ Remove from Watch History & Reset Resume Progress", "Cancel")
+        val isMediaItem = item.type == "telegram_media" || item.type == "history_group"
+        val showDownloadOption = !isLibraryTab && !isHistoryTab && isMediaItem
+
+        data class SheetAction(
+            val icon: String,
+            val title: String,
+            val subtitle: String,
+            val accentHex: String,
+            val isDanger: Boolean = false,
+            val onClick: () -> Unit
+        )
+
+        val actions = mutableListOf<SheetAction>()
+        actions.add(
+            SheetAction(
+                icon = "☑",
+                title = if (showDownloadOption) "Select Multiple Videos" else "Select Multiple",
+                subtitle = if (showDownloadOption) "Pick multiple videos to batch download" else "Toggle multi-selection mode",
+                accentHex = UITheme.ACCENT_BLUE
+            ) { enterSelectionMode(item) }
+        )
+        if (showDownloadOption) {
+            actions.add(
+                SheetAction(
+                    icon = "↓",
+                    title = "Download This Video",
+                    subtitle = "Queue directly for offline viewing",
+                    accentHex = UITheme.SUCCESS
+                ) { handleDownloadItem(item) }
+            )
+        }
+        if (isMediaItem) {
+            actions.add(
+                SheetAction(
+                    icon = "🔗",
+                    title = "Copy / Share Stream Link",
+                    subtitle = "Copy local proxy URL or open share sheet",
+                    accentHex = UITheme.ACCENT_BLUE
+                ) { handleCopyOrShareStreamLink(item) }
+            )
+            actions.add(
+                SheetAction(
+                    icon = "i",
+                    title = "File / Media Info",
+                    subtitle = "Filename, size, MIME type, IDs & parts",
+                    accentHex = "#9CA3AF"
+                ) { showMediaInfoDialog(item) }
+            )
+        }
+        if (isLibraryTab) {
+            actions.add(
+                SheetAction(
+                    icon = "🗑",
+                    title = "Remove from Library",
+                    subtitle = "Remove this item from My List",
+                    accentHex = UITheme.PRIMARY,
+                    isDanger = true
+                ) {
+                    LibraryManager.toggleBookmark(this, item)
+                    loadLibraryCatalog()
+                    Toast.makeText(this, "Removed from Library", Toast.LENGTH_SHORT).show()
+                }
+            )
+        } else {
+            actions.add(
+                SheetAction(
+                    icon = "🗑",
+                    title = if (isHistoryTab) "Delete from Watch History" else "Remove from Watch History",
+                    subtitle = "Also resets saved resume progress",
+                    accentHex = UITheme.PRIMARY,
+                    isDanger = true
+                ) {
+                    val currentList = loadRawWatchHistory().toMutableList()
+                    if (item.type == "history_group" && item.groupedFiles.isNotEmpty()) {
+                        val groupIds = item.groupedFiles.map { it.id }.toSet()
+                        currentList.removeAll { it.id in groupIds }
+                        val resumePrefs = getSharedPreferences("teleflix_resume_points", android.content.Context.MODE_PRIVATE).edit()
+                        val titlePrefs = getSharedPreferences("TeleflixResume", android.content.Context.MODE_PRIVATE).edit()
+                        for (gf in item.groupedFiles) {
+                            resumePrefs.remove(gf.streamUrl)
+                            resumePrefs.remove("id_${gf.id}")
+                            resumePrefs.remove(gf.id)
+                            resumePrefs.remove("dur_id_${gf.id}")
+                            resumePrefs.remove("dur_${gf.id}")
+                            titlePrefs.remove("resume_${gf.title}")
+                        }
+                        resumePrefs.apply()
+                        titlePrefs.apply()
+                    } else {
+                        currentList.removeAll { it.id == item.id }
+                        getSharedPreferences("teleflix_resume_points", android.content.Context.MODE_PRIVATE)
+                            .edit()
+                            .remove(item.streamUrl)
+                            .remove("id_${item.id}")
+                            .remove(item.id)
+                            .remove("dur_id_${item.id}")
+                            .remove("dur_${item.id}")
+                            .apply()
+                        getSharedPreferences("TeleflixResume", android.content.Context.MODE_PRIVATE)
+                            .edit().remove("resume_${item.title}").apply()
+                    }
+                    val jsonArray = JSONArray()
+                    for (m in currentList) {
+                        val obj = JSONObject().apply {
+                            put("id", m.id)
+                            put("title", m.title)
+                            put("posterUrl", m.posterUrl)
+                            put("year", m.year)
+                            put("rating", m.rating)
+                            put("overview", m.overview)
+                            put("type", m.type)
+                            put("streamUrl", m.streamUrl)
+                            put("originalFileName", m.originalFileName)
+                            put("fileSize", m.fileSize)
+                        }
+                        jsonArray.put(obj)
+                    }
+                    getSharedPreferences("teleflix_watch_history", android.content.Context.MODE_PRIVATE)
+                        .edit().putString("history_items", jsonArray.toString()).apply()
+
+                    if (isHistoryTab) {
+                        mediaList.clear()
+                        mediaList.addAll(loadWatchHistory())
+                        mediaAdapter?.notifyDataSetChanged()
+                        if (mediaList.isEmpty()) {
+                            updateCategoryBanner(selectedLabel)
+                            loadingText.text = "Watch history is empty. Movies and series you open will be automatically saved here!"
+                            loadingText.visibility = android.view.View.VISIBLE
+                        }
+                    }
+                    Toast.makeText(this, "Removed from Watch History", Toast.LENGTH_SHORT).show()
+                }
+            )
+        }
+        if (isHistoryTab) {
+            actions.add(
+                SheetAction(
+                    icon = "🧹",
+                    title = "Clear Entire Watch History",
+                    subtitle = "Deletes all history entries and resume points",
+                    accentHex = UITheme.PRIMARY,
+                    isDanger = true
+                ) {
+                    getSharedPreferences("teleflix_watch_history", android.content.Context.MODE_PRIVATE).edit().clear().apply()
+                    getSharedPreferences("teleflix_resume_points", android.content.Context.MODE_PRIVATE).edit().clear().apply()
+                    getSharedPreferences("TeleflixResume", android.content.Context.MODE_PRIVATE).edit().clear().apply()
+                    mediaList.clear()
+                    mediaAdapter?.notifyDataSetChanged()
+                    updateCategoryBanner(selectedLabel)
+                    loadingText.text = "Watch history is empty. Movies and series you open will be automatically saved here!"
+                    loadingText.visibility = android.view.View.VISIBLE
+                    Toast.makeText(this, "Watch history deleted", Toast.LENGTH_SHORT).show()
+                }
+            )
         }
 
-        AlertDialog.Builder(this)
-            .setTitle("Select: ${item.title}")
-            .setItems(options) { _, which ->
-                when {
-                    isLibraryTab && which == 0 -> {
-                        LibraryManager.toggleBookmark(this, item)
-                        loadLibraryCatalog()
-                        Toast.makeText(this, "Removed from Library", Toast.LENGTH_SHORT).show()
-                    }
-                    !isLibraryTab && which == 0 -> {
-                        val currentList = loadRawWatchHistory().toMutableList()
-                        // For history_group items, remove all grouped files
-                        if (item.type == "history_group" && item.groupedFiles.isNotEmpty()) {
-                            val groupIds = item.groupedFiles.map { it.id }.toSet()
-                            currentList.removeAll { it.id in groupIds }
-                            // Clean up resume points for all grouped files
-                            val resumePrefs = getSharedPreferences("teleflix_resume_points", android.content.Context.MODE_PRIVATE).edit()
-                            val titlePrefs = getSharedPreferences("TeleflixResume", android.content.Context.MODE_PRIVATE).edit()
-                            for (gf in item.groupedFiles) {
-                                resumePrefs.remove(gf.streamUrl)
-                                resumePrefs.remove("id_${gf.id}")
-                                resumePrefs.remove(gf.id)
-                                resumePrefs.remove("dur_id_${gf.id}")
-                                resumePrefs.remove("dur_${gf.id}")
-                                titlePrefs.remove("resume_${gf.title}")
-                            }
-                            resumePrefs.apply()
-                            titlePrefs.apply()
-                        } else {
-                            currentList.removeAll { it.id == item.id }
-                            getSharedPreferences("teleflix_resume_points", android.content.Context.MODE_PRIVATE)
-                                .edit()
-                                .remove(item.streamUrl)
-                                .remove("id_${item.id}")
-                                .remove(item.id)
-                                .remove("dur_id_${item.id}")
-                                .remove("dur_${item.id}")
-                                .apply()
-                            getSharedPreferences("TeleflixResume", android.content.Context.MODE_PRIVATE)
-                                .edit().remove("resume_${item.title}").apply()
-                        }
-                        val jsonArray = JSONArray()
-                        for (m in currentList) {
-                            val obj = JSONObject().apply {
-                                put("id", m.id)
-                                put("title", m.title)
-                                put("posterUrl", m.posterUrl)
-                                put("year", m.year)
-                                put("rating", m.rating)
-                                put("overview", m.overview)
-                                put("type", m.type)
-                                put("streamUrl", m.streamUrl)
-                                put("originalFileName", m.originalFileName)
-                                put("fileSize", m.fileSize)
-                            }
-                            jsonArray.put(obj)
-                        }
-                        getSharedPreferences("teleflix_watch_history", android.content.Context.MODE_PRIVATE)
-                            .edit().putString("history_items", jsonArray.toString()).apply()
+        fun dp(v: Int): Int = UITheme.dpToPx(this, v)
 
-                        if (isHistoryTab) {
-                            mediaList.clear()
-                            mediaList.addAll(loadWatchHistory())
-                            mediaAdapter?.notifyDataSetChanged()
-                            if (mediaList.isEmpty()) {
-                                updateCategoryBanner(selectedLabel)
-                                loadingText.text = "Watch history is empty. Movies and series you open will be automatically saved here!"
-                                loadingText.visibility = android.view.View.VISIBLE
-                            }
-                        }
-                        Toast.makeText(this, "Removed from Watch History", Toast.LENGTH_SHORT).show()
+        val sheetRoot = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                setColor(Color.parseColor(UITheme.SURFACE))
+                setStroke(dp(1), Color.parseColor(UITheme.STROKE_COLOR))
+                val r = dp(22).toFloat()
+                cornerRadii = floatArrayOf(r, r, r, r, r, r, r, r)
+            }
+            setPadding(dp(16), dp(10), dp(16), dp(14))
+        }
+
+        // Top Handle Bar
+        val handleBar = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(4)).apply {
+                gravity = android.view.Gravity.CENTER_HORIZONTAL
+                setMargins(0, 0, 0, dp(12))
+            }
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.parseColor("#3B4152"))
+                cornerRadius = dp(4).toFloat()
+            }
+        }
+        sheetRoot.addView(handleBar)
+
+        // Header Row (Thumbnail + Clean Title + Meta)
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(dp(2), 0, dp(2), dp(12))
+        }
+
+        val thumbW = if (isMediaItem) dp(72) else dp(46)
+        val thumbH = if (isMediaItem) dp(46) else dp(62)
+        val thumbView = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(thumbW, thumbH).apply {
+                setMargins(0, 0, dp(12), 0)
+            }
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = UITheme.createCardShape(this@MainActivity, UITheme.CARD, 10, UITheme.STROKE_COLOR, 1)
+            clipToOutline = true
+        }
+        val refreshedPoster = TelegramStreamingProxy.refreshUrl(item.posterUrl)
+        if (refreshedPoster.isNotBlank()) {
+            val cacheKey = if (refreshedPoster.contains("/thumbnail/")) {
+                "thumb_" + refreshedPoster.substringAfter("/thumbnail/").substringBefore("?")
+            } else {
+                refreshedPoster.substringBefore("?")
+            }
+            val glideUrl = object : com.bumptech.glide.load.model.GlideUrl(refreshedPoster) {
+                override fun getCacheKey(): String = cacheKey
+            }
+            com.bumptech.glide.Glide.with(this)
+                .load(glideUrl)
+                .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.ALL)
+                .transform(com.bumptech.glide.load.resource.bitmap.CenterCrop(), com.bumptech.glide.load.resource.bitmap.RoundedCorners(dp(10)))
+                .placeholder(android.R.drawable.ic_media_play)
+                .error(android.R.drawable.ic_media_play)
+                .into(thumbView)
+        } else {
+            thumbView.setImageResource(android.R.drawable.ic_media_play)
+        }
+        headerRow.addView(thumbView)
+
+        val headerTextCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val cleanDisplayTitle = item.title
+            .removePrefix("📦 ").removePrefix("🗄️ ").removePrefix("📺 ")
+            .replace('_', ' ')
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .ifBlank { item.title }
+
+        val titleText = TextView(this).apply {
+            text = cleanDisplayTitle
+            textSize = 15f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        headerTextCol.addView(titleText)
+
+        val metaParts = listOf(item.year.trim(), item.rating.trim())
+            .filter { it.isNotBlank() && it != "—" }
+        val metaLine = if (metaParts.isNotEmpty()) {
+            metaParts.joinToString("  •  ")
+        } else if (item.fileSize > 0) {
+            formatFileSize(item.fileSize)
+        } else {
+            ""
+        }
+        if (metaLine.isNotBlank()) {
+            val metaText = TextView(this).apply {
+                text = metaLine
+                textSize = 12f
+                setTextColor(Color.parseColor(UITheme.TEXT_SECONDARY))
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(0, dp(3), 0, 0)
+            }
+            headerTextCol.addView(metaText)
+        }
+        headerRow.addView(headerTextCol)
+        sheetRoot.addView(headerRow)
+
+        val headerDivider = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
+                setMargins(0, 0, 0, dp(10))
+            }
+            setBackgroundColor(Color.parseColor(UITheme.STROKE_COLOR))
+        }
+        sheetRoot.addView(headerDivider)
+
+        val scrollView = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+        }
+        val listContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        var sheetDialog: AlertDialog? = null
+        var dangerDividerAdded = false
+
+        for (action in actions) {
+            if (action.isDanger && !dangerDividerAdded) {
+                dangerDividerAdded = true
+                val div = View(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
+                        setMargins(dp(4), dp(2), dp(4), dp(10))
                     }
-                    isHistoryTab && which == 1 -> {
-                        getSharedPreferences("teleflix_watch_history", android.content.Context.MODE_PRIVATE).edit().clear().apply()
-                        getSharedPreferences("teleflix_resume_points", android.content.Context.MODE_PRIVATE).edit().clear().apply()
-                        getSharedPreferences("TeleflixResume", android.content.Context.MODE_PRIVATE).edit().clear().apply()
-                        mediaList.clear()
-                        mediaAdapter?.notifyDataSetChanged()
-                        updateCategoryBanner(selectedLabel)
-                        loadingText.text = "Watch history is empty. Movies and series you open will be automatically saved here!"
-                        loadingText.visibility = android.view.View.VISIBLE
-                        Toast.makeText(this, "Watch history deleted", Toast.LENGTH_SHORT).show()
-                    }
+                    setBackgroundColor(Color.parseColor("#2A2E3B"))
+                }
+                listContainer.addView(div)
+            }
+
+            val cardBgHex = if (action.isDanger) "#1FE50914" else UITheme.CARD
+            val cardStrokeHex = if (action.isDanger) "#44E50914" else UITheme.STROKE_COLOR
+
+            val rowCard = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                background = UITheme.createRippleCardShape(this@MainActivity, cardBgHex, 14, cardStrokeHex)
+                setPadding(dp(12), dp(11), dp(14), dp(11))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    setMargins(0, 0, 0, dp(8))
+                }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    sheetDialog?.dismiss()
+                    action.onClick()
                 }
             }
-            .show()
+
+            val accentColor = Color.parseColor(action.accentHex)
+            val badgeBg = Color.argb(
+                if (action.isDanger) 46 else 36,
+                Color.red(accentColor),
+                Color.green(accentColor),
+                Color.blue(accentColor)
+            )
+            val iconBadge = TextView(this).apply {
+                text = action.icon
+                textSize = 15f
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                setTextColor(accentColor)
+                gravity = android.view.Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
+                    setMargins(0, 0, dp(12), 0)
+                }
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                    setColor(badgeBg)
+                    cornerRadius = dp(10).toFloat()
+                }
+            }
+            rowCard.addView(iconBadge)
+
+            val textCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val rowTitle = TextView(this).apply {
+                text = action.title
+                textSize = 14f
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                setTextColor(if (action.isDanger) Color.parseColor("#FF6B6B") else Color.WHITE)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }
+            val rowSub = TextView(this).apply {
+                text = action.subtitle
+                textSize = 11.5f
+                setTextColor(Color.parseColor(if (action.isDanger) "#FCA5A5" else UITheme.TEXT_SECONDARY))
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(0, dp(1), 0, 0)
+            }
+            textCol.addView(rowTitle)
+            textCol.addView(rowSub)
+            rowCard.addView(textCol)
+
+            val chevron = TextView(this).apply {
+                text = "›"
+                textSize = 18f
+                setTextColor(Color.parseColor(if (action.isDanger) "#B91C1C" else "#64748B"))
+                setPadding(dp(8), 0, 0, 0)
+            }
+            rowCard.addView(chevron)
+
+            listContainer.addView(rowCard)
+        }
+
+        scrollView.addView(listContainer)
+        sheetRoot.addView(scrollView, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            1f
+        ))
+
+        val cancelBtn = TextView(this).apply {
+            text = "Cancel"
+            textSize = 14f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setTextColor(Color.parseColor("#CBD5E1"))
+            gravity = android.view.Gravity.CENTER
+            background = UITheme.createRippleCardShape(this@MainActivity, UITheme.SECONDARY, 14, UITheme.STROKE_COLOR)
+            setPadding(0, dp(11), 0, dp(11))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(0, dp(4), 0, 0)
+            }
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { sheetDialog?.dismiss() }
+        }
+        sheetRoot.addView(cancelBtn)
+
+        val dialog = AlertDialog.Builder(this)
+            .setView(sheetRoot)
+            .create()
+        sheetDialog = dialog
+        dialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setGravity(android.view.Gravity.BOTTOM)
+            attributes = attributes.apply {
+                y = dp(12)
+            }
+        }
+        dialog.show()
+        dialog.window?.apply {
+            val metrics = resources.displayMetrics
+            val targetW = if (UITheme.isLandscape(this@MainActivity)) {
+                minOf((metrics.widthPixels * 0.72f).toInt(), dp(560))
+            } else {
+                (metrics.widthPixels * 0.94f).toInt()
+            }
+            setLayout(targetW, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
         return true
+    }
+
+    private fun handleCopyOrShareStreamLink(item: MediaItem) {
+        val streamInfo = telegramStreamCache[item.id]
+        val cachedUrl = streamInfo?.first?.takeIf { it.isNotBlank() } ?: item.streamUrl
+
+        val showLinkDialog: (String) -> Unit = { rawUrl ->
+            val finalUrl = TelegramStreamingProxy.refreshUrl(rawUrl)
+            val isLocalProxy = finalUrl.contains("127.0.0.1") || finalUrl.contains("localhost")
+
+            val container = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                val p = UITheme.dpToPx(this@MainActivity, 18)
+                setPadding(p, UITheme.dpToPx(this@MainActivity, 12), p, UITheme.dpToPx(this@MainActivity, 8))
+            }
+
+            val urlBox = TextView(this).apply {
+                text = finalUrl
+                textSize = 12f
+                typeface = android.graphics.Typeface.MONOSPACE
+                setTextColor(Color.parseColor("#E2E8F0"))
+                setTextIsSelectable(true)
+                background = UITheme.createCardShape(this@MainActivity, UITheme.SURFACE, 10, UITheme.STROKE_COLOR, 1)
+                val p = UITheme.dpToPx(this@MainActivity, 12)
+                setPadding(p, p, p, p)
+            }
+            container.addView(urlBox)
+
+            if (isLocalProxy) {
+                val note = TextView(this).apply {
+                    text = "ℹ️ This URL uses the on-device Teleflix proxy (127.0.0.1) while Teleflix is running. It works with local players on this device."
+                    textSize = 11.5f
+                    setTextColor(Color.parseColor("#9CA3AF"))
+                    setPadding(0, UITheme.dpToPx(this@MainActivity, 10), 0, 0)
+                }
+                container.addView(note)
+            }
+
+            UITheme.showCustomCardDialog(
+                context = this,
+                title = "Stream Link",
+                contentView = container,
+                positiveText = "Copy",
+                negativeText = "Close",
+                neutralText = "Share",
+                icon = "🔗",
+                accentHex = UITheme.ACCENT_BLUE,
+                onPositive = {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("Stream URL", finalUrl))
+                    Toast.makeText(this, "Stream link copied to clipboard", Toast.LENGTH_SHORT).show()
+                },
+                onNeutral = {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, item.title)
+                        putExtra(Intent.EXTRA_TEXT, finalUrl)
+                    }
+                    startActivity(Intent.createChooser(shareIntent, "Share Stream Link"))
+                }
+            )
+        }
+
+        if (cachedUrl.isNotBlank()) {
+            showLinkDialog(cachedUrl)
+            return
+        }
+
+        val cleanId = item.id.removePrefix("single_").removePrefix("stream_").removePrefix("automovie_").removePrefix("zip_").removePrefix("group_")
+        val pList = cleanId.split("_")
+        val chatId = pList.getOrNull(0)?.toLongOrNull() ?: 0L
+        val messageId = pList.getOrNull(1)?.toLongOrNull() ?: 0L
+
+        if (chatId != 0L && messageId != 0L) {
+            Toast.makeText(this, "Resolving stream link...", Toast.LENGTH_SHORT).show()
+            CoroutineScope(Dispatchers.Main).launch {
+                val freshUrl = withContext(Dispatchers.IO) {
+                    TelegramRepository.getFreshMediaUrl(chatId, messageId)
+                }
+                if (!freshUrl.isNullOrBlank()) {
+                    showLinkDialog(freshUrl)
+                } else {
+                    Toast.makeText(this@MainActivity, "Could not resolve stream link", Toast.LENGTH_SHORT).show()
+                }
+            }
+        } else {
+            Toast.makeText(this, "No stream link available for this item", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showMediaInfoDialog(item: MediaItem) {
+        val cleanOriginalName = item.originalFileName.removePrefix("📺 ").removePrefix("🗄️ ").removePrefix("📦 ").trim()
+        val fileName = cleanOriginalName.ifBlank { item.title }
+        val streamInfo = telegramStreamCache[item.id]
+        val rawUrl = streamInfo?.first ?: item.streamUrl
+        val fileId = extractFileIdFromUrl(rawUrl)
+
+        val cleanId = item.id.removePrefix("single_").removePrefix("stream_").removePrefix("automovie_").removePrefix("zip_").removePrefix("group_")
+        val idParts = cleanId.split("_")
+        val chatId = idParts.getOrNull(0)?.toLongOrNull() ?: 0L
+        val messageId = idParts.getOrNull(1)?.toLongOrNull() ?: 0L
+
+        val cachedParts = telegramGroupPartsCache[item.id]
+        val ext = fileName.substringAfterLast('.', "").takeIf { it.length in 2..5 && it != fileName }?.uppercase(java.util.Locale.US) ?: ""
+        val mimeType = cachedParts?.firstOrNull()?.mimeType?.takeIf { it.isNotBlank() }
+            ?: when (ext) {
+                "MKV" -> "video/x-matroska"
+                "MP4" -> "video/mp4"
+                "AVI" -> "video/x-msvideo"
+                "WEBM" -> "video/webm"
+                "MOV" -> "video/quicktime"
+                "ZIP" -> "application/zip"
+                "RAR" -> "application/vnd.rar"
+                else -> "Unknown"
+            }
+
+        val totalSize = when {
+            item.fileSize > 0 -> item.fileSize
+            cachedParts != null && cachedParts.isNotEmpty() -> cachedParts.sumOf { it.fileSize }
+            item.groupedFiles.isNotEmpty() -> item.groupedFiles.sumOf { it.fileSize }
+            else -> extractSizeFromUrl(rawUrl)
+        }
+
+        val isZip = item.id.startsWith("zip_") || TelegramRepository.isZipArchiveFilename(fileName)
+        val typeLabel = when {
+            item.type == "history_group" -> "History Group (${item.groupedFiles.size} files)"
+            isZip -> "Archive / ZIP"
+            cachedParts != null && cachedParts.size > 1 -> "Split Pack (${cachedParts.size} parts)"
+            item.id.startsWith("group_") -> "Split Pack"
+            item.type == "telegram_media" -> "Telegram Video"
+            else -> item.type
+        }
+
+        val infoText = buildString {
+            appendLine("Title: ${item.title}")
+            appendLine("File: $fileName")
+            appendLine("Type: $typeLabel")
+            if (totalSize > 0) {
+                appendLine("Size: ${formatFileSize(totalSize)} (${String.format(java.util.Locale.US, "%,d", totalSize)} bytes)")
+            }
+            appendLine("MIME: $mimeType")
+            if (chatId != 0L) appendLine("Chat ID: $chatId")
+            if (messageId != 0L) appendLine("Message ID: $messageId")
+            if (fileId != null && fileId != 0) appendLine("File ID: $fileId")
+            appendLine("Item ID: ${item.id}")
+
+            if (cachedParts != null && cachedParts.isNotEmpty()) {
+                appendLine()
+                appendLine("Parts (${cachedParts.size}):")
+                val sortedParts = cachedParts.sortedWith(compareBy({ extractPartNumber(it.fileName) }, { it.messageId }, { it.fileName }))
+                sortedParts.forEachIndexed { idx, p ->
+                    val sz = if (p.fileSize > 0) formatFileSize(p.fileSize) else "Unknown"
+                    appendLine("  ${idx + 1}. ${p.fileName} ($sz, msg=${p.messageId}, file=${p.fileId})")
+                }
+            } else if (item.groupedFiles.isNotEmpty()) {
+                appendLine()
+                appendLine("Files (${item.groupedFiles.size}):")
+                item.groupedFiles.forEachIndexed { idx, gf ->
+                    val sz = if (gf.fileSize > 0) formatFileSize(gf.fileSize) else "Unknown"
+                    val gfName = gf.originalFileName.ifBlank { gf.title }
+                    appendLine("  ${idx + 1}. $gfName ($sz)")
+                }
+            }
+
+            if (item.overview.isNotBlank()) {
+                appendLine()
+                appendLine("Details:")
+                append(item.overview.trim())
+            }
+        }.trim()
+
+        val scrollView = ScrollView(this).apply {
+            background = UITheme.createCardShape(this@MainActivity, UITheme.BACKGROUND, 12, UITheme.STROKE_COLOR, 1)
+        }
+        val textView = TextView(this).apply {
+            text = infoText
+            textSize = 12.5f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setTextIsSelectable(true)
+            val p = UITheme.dpToPx(this@MainActivity, 14)
+            setPadding(p, p, p, p)
+        }
+        scrollView.addView(textView)
+
+        UITheme.showCustomCardDialog(
+            context = this,
+            title = "File / Media Info",
+            contentView = scrollView,
+            positiveText = "Copy Info",
+            negativeText = "Close",
+            icon = "i",
+            accentHex = "#9CA3AF",
+            onPositive = {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("Media Info", infoText))
+                Toast.makeText(this, "Media info copied to clipboard", Toast.LENGTH_SHORT).show()
+            }
+        )
     }
 
     private fun extractPartNumber(name: String): Int {
@@ -6419,6 +7356,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onBackPressed() {
+        if (isSelectionMode) {
+            exitSelectionMode()
+            return
+        }
         if (currentOpenTopicId > 0 && currentOpenChannelId != null) {
             val chTitle = currentOpenChannelTitle.ifBlank { currentOpenChannelId ?: "Channel" }
             loadTelegramChannelMedia(currentOpenChannelId!!, chTitle)
@@ -7127,16 +8068,19 @@ class MainActivity : AppCompatActivity() {
         closeBtn.setOnClickListener { dialog.dismiss() }
 
         clearAllBtn.setOnClickListener {
-            AlertDialog.Builder(context)
-                .setTitle("Clear All Downloads?")
-                .setMessage("Are you sure you want to delete all offline downloaded files?")
-                .setPositiveButton("Yes, Clear All") { d, _ ->
+            UITheme.showConfirmDialog(
+                context = context,
+                title = "Clear All Downloads?",
+                message = "Are you sure you want to delete all offline downloaded files?",
+                positiveText = "Clear All",
+                negativeText = "Cancel",
+                icon = "🗑",
+                isDanger = true,
+                onPositive = {
                     DownloadManager.clearAllDownloads(context)
                     Toast.makeText(context, "All downloads cleared", Toast.LENGTH_SHORT).show()
-                    d.dismiss()
                 }
-                .setNegativeButton("Cancel", null)
-                .show()
+            )
         }
 
         downloadsObserveJob?.cancel()
@@ -7374,10 +8318,15 @@ class MainActivity : AppCompatActivity() {
             "Are you sure you want to delete '${item.title}'?\nThis will permanently remove the downloaded file from your device storage."
         }
 
-        AlertDialog.Builder(context)
-            .setTitle(titleText)
-            .setMessage(messageText)
-            .setPositiveButton(if (isCancel) "Yes, Cancel" else "Yes, Delete") { dialog, _ ->
+        UITheme.showConfirmDialog(
+            context = context,
+            title = titleText,
+            message = messageText,
+            positiveText = if (isCancel) "Yes, Cancel" else "Yes, Delete",
+            negativeText = "Keep File",
+            icon = "🗑",
+            isDanger = true,
+            onPositive = {
                 if (isCancel) {
                     DownloadManager.cancelDownload(context, item.id)
                     Toast.makeText(context, "Cancelled '${item.title}'", Toast.LENGTH_SHORT).show()
@@ -7385,12 +8334,8 @@ class MainActivity : AppCompatActivity() {
                     DownloadManager.deleteDownloadedFile(context, item.id)
                     Toast.makeText(context, "Deleted '${item.title}'", Toast.LENGTH_SHORT).show()
                 }
-                dialog.dismiss()
             }
-            .setNegativeButton("Keep File") { dialog, _ ->
-                dialog.dismiss()
-            }
-            .show()
+        )
     }
 
     private fun handleTabSwipe(direction: Int) {

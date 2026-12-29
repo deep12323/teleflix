@@ -34,6 +34,17 @@ class MediaAdapter(
 
     private val sharedViewPool = RecyclerView.RecycledViewPool()
 
+    var isSelectionMode: Boolean = false
+        private set
+    private val selectedIds = linkedSetOf<String>()
+
+    fun setSelectionState(active: Boolean, selected: Set<String>) {
+        isSelectionMode = active
+        selectedIds.clear()
+        selectedIds.addAll(selected)
+        notifyDataSetChanged()
+    }
+
     fun clearSharedViewPool() {
         sharedViewPool.clear()
     }
@@ -62,7 +73,9 @@ class MediaAdapter(
         val playButton: TextView? = null,
         val topBadge: TextView? = null,
         val rowRecyclerView: RecyclerView? = null,
-        val seeAllButton: TextView? = null
+        val seeAllButton: TextView? = null,
+        val selectionOverlay: View? = null,
+        val selectionBadge: TextView? = null
     ) : RecyclerView.ViewHolder(layout)
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
@@ -415,9 +428,36 @@ class MediaAdapter(
                     isFocusable = true
                 }
 
+                val selectionOverlay = View(context).apply {
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        setColor(Color.parseColor("#40000000"))
+                        setStroke(dp(3), Color.parseColor(UITheme.PRIMARY))
+                        cornerRadius = dp(14).toFloat()
+                    }
+                    visibility = View.GONE
+                }
+
+                val selectionBadge = TextView(context).apply {
+                    textSize = 14f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.WHITE)
+                    layoutParams = FrameLayout.LayoutParams(dp(28), dp(28)).apply {
+                        gravity = Gravity.TOP or Gravity.START
+                        setMargins(dp(8), dp(8), 0, 0)
+                    }
+                    visibility = View.GONE
+                }
+
                 posterFrame.addView(posterView)
+                posterFrame.addView(selectionOverlay)
                 posterFrame.addView(bookmarkButton)
                 posterFrame.addView(downloadButton)
+                posterFrame.addView(selectionBadge)
 
                 val textContainer = LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL
@@ -452,7 +492,17 @@ class MediaAdapter(
                 card.addView(posterFrame)
                 card.addView(textContainer)
 
-                return ViewHolder(card, posterView, titleView, yearView, overviewView, bookmarkButton = bookmarkButton, downloadButton = downloadButton)
+                return ViewHolder(
+                    card,
+                    posterView,
+                    titleView,
+                    yearView,
+                    overviewView,
+                    bookmarkButton = bookmarkButton,
+                    downloadButton = downloadButton,
+                    selectionOverlay = selectionOverlay,
+                    selectionBadge = selectionBadge
+                )
             }
 
             VIEW_TYPE_HORIZONTAL_ROW -> {
@@ -638,10 +688,37 @@ class MediaAdapter(
                 bottomContainer.addView(titleView)
                 bottomContainer.addView(yearView)
 
+                val selectionOverlay = View(context).apply {
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        setColor(Color.parseColor("#40000000"))
+                        setStroke(dp(3), Color.parseColor(UITheme.PRIMARY))
+                        cornerRadius = dp(10).toFloat()
+                    }
+                    visibility = View.GONE
+                }
+
+                val selectionBadge = TextView(context).apply {
+                    textSize = 13f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.WHITE)
+                    layoutParams = FrameLayout.LayoutParams(dp(26), dp(26)).apply {
+                        gravity = Gravity.TOP or Gravity.START
+                        setMargins(dp(6), dp(6), 0, 0)
+                    }
+                    visibility = View.GONE
+                }
+
                 card.addView(posterView)
                 card.addView(gradientOverlay)
+                card.addView(selectionOverlay)
                 card.addView(ratingBadge)
                 card.addView(bookmarkButton)
+                card.addView(selectionBadge)
                 card.addView(bottomContainer)
 
                 return ViewHolder(
@@ -650,7 +727,9 @@ class MediaAdapter(
                     titleText = titleView,
                     yearText = yearView,
                     bookmarkButton = bookmarkButton,
-                    topBadge = ratingBadge
+                    topBadge = ratingBadge,
+                    selectionOverlay = selectionOverlay,
+                    selectionBadge = selectionBadge
                 )
             }
         }
@@ -796,9 +875,38 @@ class MediaAdapter(
             }
         }
 
-        // Bind Download Button
+        // Bind Download Button & Selection Mode UI
+        val isSelectableItem = item.type != "channel" && item.type != "topic" && item.id != "watch_history" && item.id != "settings"
+        val isSelected = isSelectionMode && isSelectableItem && item.id in selectedIds
+
+        if (holder.selectionBadge != null && holder.selectionOverlay != null) {
+            if (isSelectionMode && isSelectableItem) {
+                holder.selectionBadge.visibility = View.VISIBLE
+                if (isSelected) {
+                    holder.selectionOverlay.visibility = View.VISIBLE
+                    holder.selectionBadge.text = "✓"
+                    holder.selectionBadge.background = android.graphics.drawable.GradientDrawable().apply {
+                        shape = android.graphics.drawable.GradientDrawable.OVAL
+                        setColor(Color.parseColor(UITheme.PRIMARY))
+                        setStroke(UITheme.dpToPx(context, 2), Color.WHITE)
+                    }
+                } else {
+                    holder.selectionOverlay.visibility = View.GONE
+                    holder.selectionBadge.text = ""
+                    holder.selectionBadge.background = android.graphics.drawable.GradientDrawable().apply {
+                        shape = android.graphics.drawable.GradientDrawable.OVAL
+                        setColor(Color.parseColor("#99000000"))
+                        setStroke(UITheme.dpToPx(context, 2), Color.parseColor("#CCFFFFFF"))
+                    }
+                }
+            } else {
+                holder.selectionOverlay.visibility = View.GONE
+                holder.selectionBadge.visibility = View.GONE
+            }
+        }
+
         if (holder.downloadButton != null) {
-            if (item.type == "channel" || item.id == "watch_history") {
+            if (isSelectionMode || item.type == "channel" || item.id == "watch_history") {
                 holder.downloadButton.visibility = View.GONE
             } else {
                 holder.downloadButton.visibility = View.VISIBLE
@@ -806,6 +914,10 @@ class MediaAdapter(
                     onDownloadClick?.invoke(item)
                 }
             }
+        }
+
+        if (holder.bookmarkButton != null && isSelectionMode && isSelectableItem) {
+            holder.bookmarkButton.setOnClickListener { onClick(item) }
         }
 
         holder.layout.setOnClickListener { onClick(item) }
