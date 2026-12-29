@@ -113,7 +113,8 @@ function registerIpc(): void {
         ? proxy.getFileUrl(item.fileId, item.originalFileName || item.title, item.fileSize || 0)
         : '');
     if (!streamUrl) throw new Error('No playable stream URL available');
-    store.addWatchHistory(item);
+    store.addWatchHistory({ ...item, streamUrl });
+    logger.log('History', `Saved "${item.title}" to Watch History (total=${store.getWatchHistory().length})`);
     const result = await launchExternalPlayer(
       streamUrl,
       item.title,
@@ -176,11 +177,21 @@ function registerIpc(): void {
   ipcMain.handle('downloads:remove', (_, id: string, deleteFile: boolean) => downloads.remove(id, deleteFile));
   ipcMain.handle('downloads:clear', () => downloads.clearAll());
 
-  ipcMain.handle('store:mylist', () => store.getMyList());
-  ipcMain.handle('store:toggle-mylist', (_, item: MediaItem) => store.toggleMyList(item));
+  const refreshMediaUrls = (items: MediaItem[]): MediaItem[] =>
+    items.map((it) => ({
+      ...it,
+      posterUrl: proxy.refreshUrl(it.posterUrl),
+      streamUrl: it.streamUrl ? proxy.refreshUrl(it.streamUrl) : it.streamUrl
+    }));
+
+  ipcMain.handle('store:mylist', () => refreshMediaUrls(store.getMyList()));
+  ipcMain.handle('store:toggle-mylist', (_, item: MediaItem) => {
+    const res = store.toggleMyList(item);
+    return { bookmarked: res.bookmarked, items: refreshMediaUrls(res.items) };
+  });
   ipcMain.handle('store:clear-mylist', () => store.clearMyList());
-  ipcMain.handle('store:history', () => store.getWatchHistory());
-  ipcMain.handle('store:remove-history', (_, id: string) => store.removeWatchHistory(id));
+  ipcMain.handle('store:history', () => refreshMediaUrls(store.getWatchHistory()));
+  ipcMain.handle('store:remove-history', (_, id: string) => refreshMediaUrls(store.removeWatchHistory(id)));
   ipcMain.handle('store:clear-history', () => store.clearWatchHistory());
   ipcMain.handle('store:get-resume', (_, id: string) => store.getResumePoint(id));
   ipcMain.handle('store:reset-resume', (_, id: string) => store.setResumePoint(id, 0, 0));

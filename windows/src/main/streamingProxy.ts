@@ -121,6 +121,18 @@ export class StreamingProxy {
     return `http://127.0.0.1:${this.port}/thumbnail/${fileId}?token=${this.authToken}`;
   }
 
+  refreshUrl(url?: string): string {
+    if (!url || !this.port) return url || '';
+    if (!url.startsWith('http://127.0.0.1:') && !url.startsWith('http://localhost:')) return url;
+    let refreshed = url.replace(/http:\/\/(127\.0\.0\.1|localhost):\d+/, `http://127.0.0.1:${this.port}`);
+    if (refreshed.includes('token=')) {
+      refreshed = refreshed.replace(/token=[^&]+/, `token=${this.authToken}`);
+    } else {
+      refreshed += `${refreshed.includes('?') ? '&' : '?'}token=${this.authToken}`;
+    }
+    return refreshed;
+  }
+
   private parseRange(rangeHeader: string | undefined, totalSize: number): { start: number; end: number; isPartial: boolean } {
     let start = 0;
     let end = totalSize - 1;

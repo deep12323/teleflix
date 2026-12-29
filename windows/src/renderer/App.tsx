@@ -679,7 +679,17 @@ export default function App() {
           <button className={`pill-btn ${tab === 'series' ? 'active' : ''}`} onClick={() => void loadDiscoveryMode('series')}>TV Series</button>
           <button className={`pill-btn ${tab === 'channels' ? 'active' : ''}`} onClick={() => void openChannelsTab()}>Channels</button>
           <button className={`pill-btn ${tab === 'mylist' ? 'active' : ''}`} onClick={() => { setTab('mylist'); setSelectionMode(false); setSelectedMap({}); }}>My List ({myList.length})</button>
-          <button className={`pill-btn ${tab === 'history' ? 'active' : ''}`} onClick={() => { setTab('history'); setSelectionMode(false); setSelectedMap({}); }}>History</button>
+          <button
+            className={`pill-btn ${tab === 'history' ? 'active' : ''}`}
+            onClick={() => {
+              setTab('history');
+              setSelectionMode(false);
+              setSelectedMap({});
+              void window.teleflix.getWatchHistory().then(setHistory);
+            }}
+          >
+            History ({history.length})
+          </button>
         </div>
 
         <form className="search-wrap" onSubmit={(e) => void handleSearch(e)}>

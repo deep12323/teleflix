@@ -61,7 +61,9 @@ export class LocalStore {
   private save(): void {
     try {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-      fs.writeFileSync(this.filePath, JSON.stringify(this.data, null, 2), 'utf-8');
+      const tmp = `${this.filePath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), 'utf-8');
+      fs.renameSync(tmp, this.filePath);
     } catch (err) {
       console.error('[LocalStore] Save failed:', err);
     }
@@ -105,8 +107,12 @@ export class LocalStore {
   }
 
   addWatchHistory(item: MediaItem): void {
-    this.data.watchHistory = this.data.watchHistory.filter((x) => x.id !== item.id);
-    this.data.watchHistory.unshift(item);
+    const cleanItem: MediaItem = {
+      ...item,
+      type: item.type === 'telegram_media' || item.type === 'history_group' ? item.type : 'telegram_media'
+    };
+    this.data.watchHistory = this.data.watchHistory.filter((x) => x.id !== cleanItem.id);
+    this.data.watchHistory.unshift(cleanItem);
     if (this.data.watchHistory.length > 300) {
       this.data.watchHistory = this.data.watchHistory.slice(0, 300);
     }
