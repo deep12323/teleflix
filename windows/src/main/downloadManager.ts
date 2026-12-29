@@ -257,12 +257,11 @@ export class DesktopDownloadManager extends EventEmitter {
         this.emitUpdate();
 
         await this.combineParts(partPaths, item.outputPath);
-        item.status = 'completed';
-        item.downloadedBytes = item.totalBytes;
-        this.logger.log('Download', `Completed combined file: ${item.outputPath} — purging TDLib part caches`);
+        this.logger.log('Download', `Completed combined file: ${item.outputPath} — purging TDLib part caches & auto-removing from list`);
         for (const p of item.parts) {
           if (p.fileId) void this.tdlib.deleteFile(p.fileId);
         }
+        this.items = this.items.filter((d) => d.id !== item.id);
         this.emitUpdate();
       } else if (item.fileId || (item.chatId && item.messageId)) {
         let activeFileId = item.fileId || 0;
@@ -289,11 +288,9 @@ export class DesktopDownloadManager extends EventEmitter {
         if (!localPath || this.pausedOrCancelled.has(item.id)) return;
         fs.mkdirSync(path.dirname(item.outputPath), { recursive: true });
         fs.copyFileSync(localPath, item.outputPath);
-        item.status = 'completed';
-        item.downloadedBytes = item.totalBytes;
-        item.speedBytesPerSec = 0;
-        this.logger.log('Download', `Completed: ${item.outputPath} — purging TDLib cache copy`);
+        this.logger.log('Download', `Completed: ${item.outputPath} — purging TDLib cache copy & auto-removing from list`);
         void this.tdlib.deleteFile(activeFileId);
+        this.items = this.items.filter((d) => d.id !== item.id);
         this.emitUpdate();
       } else {
         throw new Error('Missing TDLib file ID');
