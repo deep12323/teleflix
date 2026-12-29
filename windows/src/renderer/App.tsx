@@ -76,6 +76,7 @@ export default function App() {
   const [infoModal, setInfoModal] = useState<MediaItem | null>(null);
   const [resumePrompt, setResumePrompt] = useState<{ item: MediaItem; positionMs: number } | null>(null);
   const [splitModal, setSplitModal] = useState<{ item: MediaItem; reverseOrder: boolean } | null>(null);
+  const [partsPickerItem, setPartsPickerItem] = useState<MediaItem | null>(null);
   const [detailsMeta, setDetailsMeta] = useState<SeriesMeta | null>(null);
   const [activeSeason, setActiveSeason] = useState<number>(1);
   const [streamMatches, setStreamMatches] = useState<StreamMatch[] | null>(null);
@@ -147,6 +148,7 @@ export default function App() {
         setLinkModal(null);
         setInfoModal(null);
         setSplitModal(null);
+        setPartsPickerItem(null);
         setResumePrompt(null);
         setDetailsMeta(null);
         setShowDownloads(false);
@@ -449,6 +451,15 @@ export default function App() {
       return;
     }
     if (item.type === 'telegram_media' || item.type === 'history_group') {
+      const fn = (item.originalFileName || item.title || '').toLowerCase();
+      const isZip =
+        item.mimeType === 'application/zip' ||
+        item.mimeType === 'application/x-zip-compressed' ||
+        /\.zip(\.\d{3})?$|\.z\d{2,3}$|\.rar$|\.7z(\.\d{3})?$/i.test(fn);
+      if (!isZip && item.parts && item.parts.length > 1) {
+        setPartsPickerItem(item);
+        return;
+      }
       await launchPlayWithResumeCheck(item);
       return;
     }
@@ -1122,6 +1133,108 @@ export default function App() {
               >
                 Resume ({fmtTime(resumePrompt.positionMs)})
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Split Video Parts Dialog (matches Android showGroupPartsSelectionDialog) */}
+      {partsPickerItem && partsPickerItem.parts && (
+        <div className="modal-backdrop" onClick={() => setPartsPickerItem(null)}>
+          <div className="modal-card" style={{ width: 'min(620px, 100%)' }} onClick={(e) => e.stopPropagation()}>
+            <div className="subbar">
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 17 }}>📦 {cleanTitle(partsPickerItem.title)}</div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                  Split Video Pack • {partsPickerItem.parts.length} parts • {fmtBytes(partsPickerItem.fileSize)}
+                </div>
+              </div>
+              <button className="btn-secondary" onClick={() => setPartsPickerItem(null)}>Close</button>
+            </div>
+
+            <div
+              className="sheet-action"
+              onClick={async () => {
+                const target = partsPickerItem;
+                setPartsPickerItem(null);
+                await launchPlayWithResumeCheck(target);
+              }}
+            >
+              <div className="action-icon" style={{ background: 'rgba(229,9,20,0.2)', color: '#f87171' }}>▶</div>
+              <div>
+                <div style={{ fontWeight: 700 }}>Stream Full Combined Video</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  Seamlessly plays all {partsPickerItem.parts.length} parts in order ({fmtBytes(partsPickerItem.fileSize)})
+                </div>
+              </div>
+            </div>
+
+            <div
+              className="sheet-action"
+              onClick={() => {
+                const target = partsPickerItem;
+                setPartsPickerItem(null);
+                setSplitModal({ item: target, reverseOrder: false });
+              }}
+            >
+              <div className="action-icon" style={{ background: 'rgba(34,197,94,0.2)', color: '#4ade80' }}>↓</div>
+              <div>
+                <div style={{ fontWeight: 700 }}>Download Full Combined Video</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  Choose combine, separate parts, or reverse order
+                </div>
+              </div>
+            </div>
+
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 600, margin: '12px 0 8px' }}>
+              INDIVIDUAL PARTS ({partsPickerItem.parts.length})
+            </div>
+
+            <div style={{ maxHeight: '42vh', overflowY: 'auto' }}>
+              {partsPickerItem.parts.map((part, idx) => (
+                <div key={`${part.chatId}_${part.messageId}_${idx}`} className="ep-row">
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      Part {idx + 1} • {cleanTitle(part.fileName)}
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--success)' }}>
+                      {fmtBytes(part.fileSize)}
+                    </div>
+                  </div>
+                  <button
+                    className="btn-primary"
+                    style={{ padding: '6px 10px' }}
+                    onClick={async () => {
+                      setPartsPickerItem(null);
+                      const singleItem: MediaItem = {
+                        ...partsPickerItem,
+                        id: `single_${part.chatId}_${part.messageId}`,
+                        title: part.fileName,
+                        originalFileName: part.fileName,
+                        fileSize: part.fileSize,
+                        fileId: part.fileId,
+                        messageId: part.messageId,
+                        chatId: part.chatId,
+                        streamUrl: undefined,
+                        parts: undefined
+                      };
+                      await launchPlayWithResumeCheck(singleItem);
+                    }}
+                  >
+                    ▶ Play
+                  </button>
+                  <button
+                    className="btn-blue"
+                    style={{ padding: '6px 10px' }}
+                    onClick={() => {
+                      void window.teleflix.enqueueDownload(partsPickerItem, { mode: 'separate', singlePart: part });
+                      showToast(`Queued Part ${idx + 1} for download`);
+                    }}
+                  >
+                    ↓
+                  </button>
+                </div>
+              ))}
             </div>
           </div>
         </div>
