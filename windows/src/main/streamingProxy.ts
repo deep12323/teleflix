@@ -203,6 +203,10 @@ export class StreamingProxy {
     return `http://127.0.0.1:${this.port}/thumbnail/${fileId}?token=${this.authToken}`;
   }
 
+  getMessageThumbnailUrl(chatId: number, messageId: number): string {
+    return `http://127.0.0.1:${this.port}/thumb/${chatId}/${messageId}?token=${this.authToken}`;
+  }
+
   refreshUrl(url?: string): string {
     if (!url || !this.port) return url || '';
     if (!url.startsWith('http://127.0.0.1:') && !url.startsWith('http://localhost:')) return url;
@@ -363,8 +367,33 @@ export class StreamingProxy {
 
       const parts = urlObj.pathname.split('/');
       const route = parts[1];
-      if (route !== 'thumbnail') {
+      if (route !== 'thumbnail' && route !== 'thumb') {
         this.logger.log('TelegramProxy', `HTTP ${req.method || 'GET'} ${urlObj.pathname} | Range: ${req.headers.range || 'full'}`);
+      }
+
+      if (route === 'thumb') {
+        const chatId = Number(parts[2] || '0');
+        const messageId = Number(parts[3] || '0');
+        if (!chatId || !messageId) {
+          res.writeHead(400);
+          res.end('Invalid thumb ID');
+          return;
+        }
+        const freshThumbId = await this.tdlib.getFreshThumbnailFileId(chatId, messageId);
+        if (!freshThumbId) {
+          res.writeHead(404);
+          res.end('Thumbnail unavailable');
+          return;
+        }
+        const localPath = await this.getThumbnailLocalPath(freshThumbId);
+        if (!localPath) {
+          res.writeHead(404);
+          res.end('Thumbnail unavailable');
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=86400' });
+        fs.createReadStream(localPath).pipe(res);
+        return;
       }
 
       if (route === 'thumbnail') {

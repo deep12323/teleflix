@@ -1157,6 +1157,20 @@ export class TdlibService extends EventEmitter {
     return null;
   }
 
+  async getFreshThumbnailFileId(chatId: number, messageId: number): Promise<number | null> {
+    if (!this.client || !chatId || !messageId) return null;
+    try {
+      const msg = await this.client.invoke({ _: 'getMessage', chat_id: chatId, message_id: messageId });
+      const content = msg?.content;
+      if (content?._ === 'messageVideo') return content.video?.thumbnail?.file?.id || null;
+      if (content?._ === 'messageDocument') return content.document?.thumbnail?.file?.id || null;
+      if (content?._ === 'messageAudio') return content.audio?.album_cover_thumbnail?.file?.id || null;
+    } catch {
+      // Ignore deleted/inaccessible messages
+    }
+    return null;
+  }
+
   async downloadFileChunk(
     fileId: number,
     offset: number,

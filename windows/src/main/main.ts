@@ -224,11 +224,23 @@ function registerIpc(): void {
   ipcMain.handle('downloads:clear', () => downloads.clearAll());
 
   const refreshMediaUrls = (items: MediaItem[]): MediaItem[] =>
-    items.map((it) => ({
-      ...it,
-      posterUrl: proxy.refreshUrl(it.posterUrl),
-      streamUrl: it.streamUrl ? proxy.refreshUrl(it.streamUrl) : it.streamUrl
-    }));
+    items.map((it) => {
+      const isLocalThumb =
+        !it.posterUrl ||
+        it.posterUrl.startsWith('http://127.0.0.1:') ||
+        it.posterUrl.startsWith('http://localhost:');
+      const chatId = it.chatId || it.parts?.[0]?.chatId || 0;
+      const messageId = it.messageId || it.parts?.[0]?.messageId || 0;
+      const posterUrl =
+        isLocalThumb && chatId && messageId
+          ? proxy.getMessageThumbnailUrl(chatId, messageId)
+          : proxy.refreshUrl(it.posterUrl);
+      return {
+        ...it,
+        posterUrl,
+        streamUrl: it.streamUrl ? proxy.refreshUrl(it.streamUrl) : it.streamUrl
+      };
+    });
 
   ipcMain.handle('store:mylist', () => refreshMediaUrls(store.getMyList()));
   ipcMain.handle('store:toggle-mylist', (_, item: MediaItem) => {
