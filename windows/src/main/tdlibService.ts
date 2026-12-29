@@ -731,11 +731,11 @@ export class TdlibService extends EventEmitter {
         mergedUrlBuilder,
         zipUrlBuilder
       );
-      let chTitle = chatTitleMap.get(String(chatId));
+      let chTitle = chatTitleMap.get(String(chatId)) || '';
       if (!chTitle) {
         try {
           const chat = await this.client.invoke({ _: 'getChat', chat_id: chatId });
-          chTitle = chat.title || `Chat ${chatId}`;
+          chTitle = (chat.title as string) || `Chat ${chatId}`;
           chatTitleMap.set(String(chatId), chTitle);
         } catch {
           chTitle = `Chat ${chatId}`;
