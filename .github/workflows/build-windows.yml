@@ -10,6 +10,8 @@ on:
 jobs:
   build-windows:
     runs-on: windows-latest
+    permissions:
+      contents: write
     defaults:
       run:
         working-directory: windows
@@ -39,3 +41,16 @@ jobs:
             windows/release/*.exe
             windows/release/*.blockmap
             windows/release/latest.yml
+
+      - name: Attach Windows EXE to latest GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="v${VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/*.exe --clobber
+          else
+            echo "Release $TAG does not exist yet; skipping attach."
+          fi
