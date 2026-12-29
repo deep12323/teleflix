@@ -107,6 +107,22 @@ export async function launchExternalPlayer(
       args.push(`--meta-title=${title}`);
       if (startSec > 3) args.push(`--start-time=${startSec}`);
       args.push(url);
+    } else if (chosen.id === 'custom') {
+      const exeLower = chosen.executable.toLowerCase();
+      if (exeLower.includes('mpv')) {
+        args.push(`--force-media-title=${title}`);
+        if (startSec > 3) args.push(`--start=${startSec}`);
+        if (process.platform === 'win32' && onProgress) {
+          ipcPipe = `\\\\.\\pipe\\teleflix-mpv-${Date.now()}`;
+          args.push(`--input-ipc-server=${ipcPipe}`);
+        }
+      } else if (exeLower.includes('vlc')) {
+        args.push(`--meta-title=${title}`);
+        if (startSec > 3) args.push(`--start-time=${startSec}`);
+      } else if (exeLower.includes('mpc-hc') || exeLower.includes('mpc-be') || exeLower.includes('mpc64')) {
+        if (startPositionMs > 3000) args.push('/start', String(Math.floor(startPositionMs)));
+      }
+      args.push(url);
     } else {
       args.push(url);
     }
