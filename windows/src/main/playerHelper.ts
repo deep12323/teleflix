@@ -139,7 +139,7 @@ export async function launchExternalPlayer(
     return { launched: chosen.name };
   }
 
-  logger.log('Player', `Opening system default handler for "${title}"`);
+  logger.log('Player', `Opening system default handler for "${title}" (cache will be cleared on app exit/restart)`);
   await shell.openExternal(url);
   return { launched: 'System Default' };
 }

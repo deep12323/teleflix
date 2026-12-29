@@ -1049,21 +1049,42 @@ export class TdlibService extends EventEmitter {
     return total;
   }
 
-  private deleteDirContents(dirPath: string, preserveNames = new Set<string>()): void {
-    if (!fs.existsSync(dirPath)) return;
+  private deleteDirContents(dirPath: string, preserveNames = new Set<string>()): number {
+    if (!fs.existsSync(dirPath)) return 0;
+    let failedCount = 0;
     try {
       for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
         if (preserveNames.has(entry.name)) continue;
         const full = path.join(dirPath, entry.name);
         try {
           fs.rmSync(full, { recursive: true, force: true });
-        } catch {
-          // Skip locked files
+        } catch (err) {
+          failedCount++;
+          const msg = err instanceof Error ? err.message : String(err);
+          this.logger.log('TDLib:Cache', `Could not delete "${entry.name}" (locked/in use): ${msg}`, true);
         }
       }
-    } catch {
-      // Skip unreadable directories
+    } catch (err) {
+      failedCount++;
+      this.logger.log('TDLib:Cache', `Could not read cache dir: ${err instanceof Error ? err.message : String(err)}`, true);
     }
+    return failedCount;
+  }
+
+  cleanupStaleFilesOnStartup(): { freedBytes: number } {
+    const filesDir = path.join(app.getPath('userData'), 'tdlib', 'files');
+    const before = this.getDirSize(filesDir);
+    if (before <= 0) return { freedBytes: 0 };
+
+    const preserve = new Set<string>(['thumbnails', 'profile_photos', 'stickers']);
+    const failed = this.deleteDirContents(filesDir, preserve);
+    const after = this.getDirSize(filesDir);
+    const freed = Math.max(0, before - after);
+    this.logger.log(
+      'TDLib:Cache',
+      `Startup cleanup freed ${(freed / 1048576).toFixed(1)} MB (remaining=${(after / 1048576).toFixed(1)} MB, failed=${failed})`
+    );
+    return { freedBytes: freed };
   }
 
   getCacheSizeBytes(): number {
@@ -1088,6 +1109,8 @@ export class TdlibService extends EventEmitter {
             : [
                 { _: 'fileTypeVideo' },
                 { _: 'fileTypeDocument' },
+                { _: 'fileTypeAudio' },
+                { _: 'fileTypeTemp' },
                 { _: 'fileTypeUnknown' }
               ],
           chat_ids: [],
@@ -1102,11 +1125,14 @@ export class TdlibService extends EventEmitter {
 
     // Safely purge physical files inside tdlib/files while ALWAYS preserving tdlib/db
     const preserve = clearPosters ? new Set<string>() : new Set<string>(['thumbnails', 'profile_photos', 'stickers']);
-    this.deleteDirContents(filesDir, preserve);
+    const failed = this.deleteDirContents(filesDir, preserve);
 
     const after = this.getDirSize(filesDir);
     const freed = Math.max(0, before - after);
-    this.logger.log('TDLib:Cache', `Cleared ${freed} bytes (clearPosters=${clearPosters}, remaining=${after})`);
+    this.logger.log(
+      'TDLib:Cache',
+      `Cleared ${(freed / 1048576).toFixed(1)} MB (clearPosters=${clearPosters}, remaining=${(after / 1048576).toFixed(1)} MB, failed=${failed})`
+    );
     return { freedBytes: freed };
   }
 }

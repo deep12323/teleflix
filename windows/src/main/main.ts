@@ -261,12 +261,21 @@ app.whenReady().then(async () => {
 
   await proxy.start();
   const s = store.getSettings();
+  if (s.autoClearCacheOnExit) {
+    tdlib.cleanupStaleFilesOnStartup();
+  }
   proxy.setChunkSizeMb(s.prefetchBufferMb || 1);
   registerIpc();
   createWindow();
 
   if (s.apiId && s.apiHash) {
     void tdlib.init(s.apiId, s.apiHash);
+  }
+});
+
+app.on('before-quit', () => {
+  if (store?.getSettings().autoClearCacheOnExit) {
+    void tdlib?.clearCache(false);
   }
 });
 
