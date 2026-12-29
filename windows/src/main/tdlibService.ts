@@ -1301,7 +1301,6 @@ export class TdlibService extends EventEmitter {
                 { _: 'fileTypeVideo' },
                 { _: 'fileTypeDocument' },
                 { _: 'fileTypeAudio' },
-                { _: 'fileTypeTemp' },
                 { _: 'fileTypeUnknown' }
               ],
           chat_ids: [],
