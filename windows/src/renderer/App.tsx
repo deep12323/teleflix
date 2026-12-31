@@ -567,7 +567,7 @@ export default function App() {
         zipNameRe.test((item.title || '').trim()) ||
         zipNameRe.test((item.originalFileName || '').trim()) ||
         Boolean(item.parts && item.parts.some((p) => isZipMime(p.mimeType) || zipNameRe.test((p.fileName || '').trim())));
-      const splitPartNameRe = /(?:[._\s-]*(?:part|pt|cd)[._\s-]*\d{1,4}|\.\d{3,4})$/i;
+      const splitPartNameRe = /(?:[._\s-]*(?:part|pt|cd)[._\s-]*\d{1,4}(?=\.[^.]+$|$)|\((?:part|pt)?\s*\d{1,4}\)|\.\d{3,4}$)/i;
       const isSplitCandidate =
         item.type === 'history_group' ||
         item.id.startsWith('group_') ||
