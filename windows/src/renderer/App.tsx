@@ -567,19 +567,45 @@ export default function App() {
         zipNameRe.test((item.title || '').trim()) ||
         zipNameRe.test((item.originalFileName || '').trim()) ||
         Boolean(item.parts && item.parts.some((p) => isZipMime(p.mimeType) || zipNameRe.test((p.fileName || '').trim())));
+      const splitPartNameRe = /(?:[._\s-]*(?:part|pt|cd)[._\s-]*\d{1,4}|\.\d{3,4})$/i;
+      const isSplitCandidate =
+        item.type === 'history_group' ||
+        item.id.startsWith('group_') ||
+        Boolean(item.streamUrl && item.streamUrl.includes('/merged/')) ||
+        splitPartNameRe.test((item.originalFileName || '').trim()) ||
+        splitPartNameRe.test((item.title || '').trim());
+
       if (!isZip && item.parts && item.parts.length > 1) {
         setPartsPickerItem(item);
         return;
       }
-      if (!isZip && item.id.startsWith('group_') && (!item.parts || item.parts.length <= 1)) {
-        const rest = item.id.slice('group_'.length);
-        const underscoreIdx = rest.indexOf('_');
-        const chatId = underscoreIdx > 0 ? Number(rest.slice(0, underscoreIdx)) : 0;
-        if (chatId && Number.isFinite(chatId)) {
+      if (!isZip && isSplitCandidate && (!item.parts || item.parts.length <= 1)) {
+        let chatId = item.chatId || item.parts?.[0]?.chatId || 0;
+        let messageId = item.messageId || item.parts?.[0]?.messageId || 0;
+        if ((!chatId || !messageId) && item.id) {
+          const clean = item.id.replace(/^(single_|stream_|automovie_|zip_|group_)/, '');
+          const segs = clean.split('_');
+          if (segs.length >= 2) {
+            const c = Number(segs[0]);
+            const m = Number(segs[1]);
+            if (Number.isFinite(c) && c !== 0) chatId = c;
+            if (Number.isFinite(m) && m !== 0) messageId = m;
+          }
+        }
+        if (chatId) {
           setLoading(true);
           try {
-            const res = await window.teleflix.fetchChannelMedia(chatId, 0, 200, 0, '');
-            const match = res.items.find((x) => x.id === item.id && x.parts && x.parts.length > 1);
+            const res = messageId
+              ? await window.teleflix.fetchMediaAroundMessage(chatId, messageId, 0)
+              : await window.teleflix.fetchChannelMedia(chatId, 0, 200, 0, '');
+            const match = res.items.find(
+              (x) =>
+                x.parts &&
+                x.parts.length > 1 &&
+                (x.id === item.id ||
+                  (messageId > 0 && x.parts.some((p) => p.messageId === messageId)) ||
+                  x.title.toLowerCase() === item.title.toLowerCase())
+            );
             if (match && match.parts && match.parts.length > 1) {
               setPartsPickerItem(match);
               return;
